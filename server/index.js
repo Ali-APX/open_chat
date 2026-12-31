@@ -4,6 +4,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { connect, statements } from './db.js';
 import { chat } from './chat.js';
 import { attachments, fileLimit } from './attachments.js';
+import { notifications } from './push.js';
+import { adminMfa } from './admin-mfa.js';
 import { administration } from './admin.js';
 import { clean, cookie, digest, fail, hashPassword, jsonBody, limiter, setCookie, token, username, validPassword, verifyPassword } from './security.js';
 
@@ -17,12 +19,13 @@ const assets = new Map([
 ]);
 const maxAge = 60 * 60 * 24 * 14;
 
-export function createApp({ database = './data/chat.sqlite', origin = 'http://localhost:3000', attachmentKey } = {}) {
+export function createApp({ database = './data/chat.sqlite', origin = 'http://localhost:3000', attachmentKey, adminMfaKey, vapid } = {}) {
   const secure = new URL(origin).protocol === 'https:';
   const db = connect(database);
   const sql = statements(db);
   const { one, all, run, transaction } = sql;
   const files = attachments(attachmentKey,sql);
+  const push = notifications(sql,vapid);
   const limit = limiter();
   const sockets = new WebSocketServer({ noServer:true, maxPayload:1024, perMessageDeflate:false });
   const connections = new Map();
@@ -34,7 +37,7 @@ export function createApp({ database = './data/chat.sqlite', origin = 'http://lo
   }
   const session = key => one(`SELECT s.token,s.expires,u.id,u.username,u.display,u.bio,u.theme,u.created
     FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.token=? AND s.expires>? AND u.suspended=0`,key,Date.now());
-  const profile = ({ token: key, expires, ...user }) => ({ ...user,attachments:files.enabled });
+  const profile = ({ token: key, expires, ...user }) => ({ ...user,attachments:files.enabled,pushKey:push.publicKey });
   function broadcast(room,event,extra = {}) {
     const payload = JSON.stringify({ event, room, ...extra });
     for (const { user_id } of all('SELECT user_id FROM members WHERE room=?',room)) {
@@ -46,8 +49,8 @@ export function createApp({ database = './data/chat.sqlite', origin = 'http://lo
   function revoke(user,key) {
     for (const ws of connections.get(user) ?? []) if (!key || ws.key === key) ws.close(1008,'Session ended');
   }
-  const chatRoute = chat(sql,broadcast,files);
-  const adminRoute = administration(sql,secure,revoke);
+  const chatRoute = chat(sql,broadcast,files,push);
+  const adminRoute = administration(sql,secure,revoke,adminMfa(adminMfaKey),passwordWork);
   function newSession(req,res,user) {
     const secret = token();
     const now = Date.now();
@@ -117,6 +120,33 @@ export function createApp({ database = './data/chat.sqlite', origin = 'http://lo
       if (!['system','light','dark'].includes(theme)) fail(400,'Invalid theme.');
       run('UPDATE users SET display=?,bio=?,theme=? WHERE id=?',clean(data.display ?? user.display,60),clean(data.bio ?? user.bio,300),theme,user.id);
       return profile(session(key));
+    }
+    if (path === '/api/push' && method === 'GET') return push.get(key);
+    if (path === '/api/push' && method === 'DELETE') return push.remove(key);
+    if (path === '/api/push' && method === 'POST') {
+      limit('push:' + user.id,10);
+      const data = await body();
+      if (!session(key)) fail(401,'Sign in to continue.');
+      return push.save(key,data);
+    }
+    if (path === '/api/password' && method === 'POST') {
+      limit('password:' + user.id,5,600_000);
+      const data = await body();
+      if (!validPassword(data.password) || data.password === data.current) fail(400,'Choose a different password of at least 12 characters.');
+      const current = one('SELECT password FROM users WHERE id=?',user.id);
+      const hash = await passwordWork(async () => {
+        if (!await verifyPassword(data.current,current.password)) fail(403,'Incorrect password.');
+        return hashPassword(data.password);
+      });
+      transaction(() => {
+        if (!session(key) || !run('UPDATE users SET password=? WHERE id=? AND password=?',hash,user.id,current.password).changes) {
+          fail(409,'Account credentials changed. Sign in again.');
+        }
+        run('DELETE FROM sessions WHERE user_id=? AND token<>?',user.id,key);
+        run('DELETE FROM recovery_codes WHERE user_id=?',user.id);
+      });
+      for (const ws of connections.get(user.id) ?? []) if (ws.key !== key) ws.close(1008,'Session ended');
+      return { ok:true };
     }
     if (path === '/api/recovery-codes' && method === 'POST') {
       limit('recovery-codes:' + user.id,5,600_000);
@@ -223,6 +253,7 @@ export function createApp({ database = './data/chat.sqlite', origin = 'http://lo
     clearInterval(heartbeat);
     for (const ws of sockets.clients) ws.terminate();
     sockets.close();
+    push.stop();
     db.close();
   });
   return server;

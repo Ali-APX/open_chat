@@ -581,6 +581,29 @@ async function roomOptions() {
   }
   dialog(room.name,...actions);
 }
+async function notificationSettings() {
+  const { subscribed } = await api('/push');
+  const label = subscribed ? 'Disable notifications' : 'Enable notifications';
+  dialog('Browser notifications',button(label,async () => {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (!registration?.active) throw new Error('Reload Open Chat before enabling notifications.');
+    const current = await registration.pushManager.getSubscription();
+    if (subscribed) {
+      await api('/push','DELETE');
+      if (current) await current.unsubscribe();
+    } else {
+      if (await Notification.requestPermission() !== 'granted') throw new Error('This browser has denied notification permission.');
+      const key = Uint8Array.from(atob(state.me.pushKey.replace(/-/g,'+').replace(/_/g,'/')),char => char.charCodeAt(0));
+      const subscription = current ?? await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+      try { await api('/push','POST',subscription.toJSON()); }
+      catch (error) {
+        if (!current) await subscription.unsubscribe();
+        throw error;
+      }
+    }
+    await notificationSettings();
+  },'primary'));
+}
 function settings() {
   const me = state.me;
   const appearance = node('label','','Appearance');
@@ -594,6 +617,17 @@ function settings() {
   select.value = me.theme;
   appearance.append(select);
   const section = node('div','dialog-section');
+  if (me.pushKey && 'PushManager' in window && 'Notification' in window) section.append(button('Browser notifications',notificationSettings));
+  section.append(button('Change password',() => {
+    dialog('Change password',node('small','','Changing your password signs out other sessions and invalidates recovery codes.'),form([
+      field('Current password','current',{type:'password',required:true}),
+      field('New password','password',{type:'password',required:true})
+    ],'Change password',async data => {
+      await api('/password','POST',data);
+      closeDialog();
+      notify('Password changed');
+    }));
+  }));
   section.append(button('Recovery codes',() => {
     dialog('Generate recovery codes',node('small','','Generating new codes replaces your existing codes. Save the new codes somewhere private.'),form([
       field('Confirm password','password',{type:'password',required:true})

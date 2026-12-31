@@ -15,6 +15,7 @@
     <form id="admin-login" class="stack" hidden>
       <label>Administrator username<input name="username" autocomplete="username" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" maxlength="43" required></label>
       <button class="primary" type="submit">Sign in</button>
     </form>
     <p id="admin-error" class="error" role="alert" hidden></p>

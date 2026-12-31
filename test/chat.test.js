@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { test } from 'node:test';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
+import { generateVAPIDKeys } from 'web-push';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { connect } from '../server/db.js';
+import { adminMfa, storeAdminEnrollment } from '../server/admin-mfa.js';
+import { URI } from 'otpauth';
+import { connect, statements } from '../server/db.js';
 import { hashPassword } from '../server/security.js';
 import { WebSocket } from 'ws';
 import { createApp } from '../server/index.js';
@@ -26,9 +29,13 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   const database = join(directory,'chat.sqlite');
   const setup = connect(database);
   const adminPassword = 'test administrator only 719';
-  setup.prepare('INSERT INTO admins VALUES (?,?)').run('operator',await hashPassword(adminPassword));
+  const adminMfaKey = randomBytes(32).toString('base64');
+  const enrollment = adminMfa(adminMfaKey).enroll('operator');
+  setup.prepare('INSERT INTO admins(username,password) VALUES (?,?)').run('operator',await hashPassword(adminPassword));
+  storeAdminEnrollment(statements(setup),'operator',enrollment);
   setup.close();
-  const server = createApp({ database,origin,attachmentKey:randomBytes(32).toString('base64') }).listen(port,'127.0.0.1');
+  const vapid = { ...generateVAPIDKeys(),subject:'mailto:test@example.test' };
+  const server = createApp({ database,origin,attachmentKey:randomBytes(32).toString('base64'),adminMfaKey,vapid }).listen(port,'127.0.0.1');
   let ws;
   t.after(async () => {
     ws?.terminate();
@@ -121,9 +128,32 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   assert.equal((await call('/recover',{method:'POST',data:reset})).status,200);
   assert.equal((await call('/recover',{method:'POST',data:reset})).status,401);
   assert.equal((await call('/me',{cookie:eve.cookie})).status,401);
+  const recoveredLogin = await call('/login',{method:'POST',data:{username:'eve',password:reset.password}});
+  const otherLogin = await call('/login',{method:'POST',data:{username:'eve',password:reset.password}});
+  const pushKeys = createECDH('prime256v1');
+  pushKeys.generateKeys();
+  const subscription = {endpoint:'https://fcm.googleapis.com/fcm/send/testing-browser-subscription',
+    keys:{p256dh:pushKeys.getPublicKey().toString('base64url'),auth:randomBytes(16).toString('base64url')}};
+  assert.equal((await call('/push',{method:'POST',cookie:otherLogin.cookie,data:subscription})).data.subscribed,true);
+  assert.equal((await call('/push',{cookie:recoveredLogin.cookie})).data.subscribed,false);
+  const changed = await call('/password',{method:'POST',cookie:recoveredLogin.cookie,data:{current:reset.password,password:'different valid passphrase 2026'}});
+  assert.equal(changed.status,200);
+  assert.equal((await call('/me',{cookie:otherLogin.cookie})).status,401);
+  assert.equal((await call('/me',{cookie:recoveredLogin.cookie})).status,200);
+  const checkSubscriptions = connect(database);
+  try { assert.equal(checkSubscriptions.prepare('SELECT count(*) AS total FROM push_subscriptions').get().total,0); }
+  finally { checkSubscriptions.close(); }
 
-  const admin = await call('/admin/login',{method:'POST',data:{username:'operator',password:adminPassword}});
+
+  const credentials = {username:'operator',password:adminPassword};
+  const signin = data => call('/admin/login',{method:'POST',data:{...credentials,...data}});
+  assert.equal((await signin({})).status,401);
+  const code = URI.parse(enrollment.uri).generate();
+  const admin = await signin({code});
   assert.equal(admin.status,200);
+  assert.equal((await signin({code})).status,401);
+  assert.equal((await signin({code:enrollment.codes[0]})).status,200);
+  assert.equal((await signin({code:enrollment.codes[0]})).status,401);
   const dashboard = await call('/admin/dashboard',{cookie:admin.cookie});
   assert.equal(dashboard.data.users,3);
   assert.equal(dashboard.data.pending,1);

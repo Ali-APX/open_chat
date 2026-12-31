@@ -5,7 +5,7 @@ const messageSelect = `SELECT m.id,m.room,m.sender,m.body,m.sent,m.edited,m.dele
   u.username,u.display, CASE WHEN p.deleted IS NULL THEN substr(p.body,1,100) END AS quote
   FROM messages m JOIN users u ON u.id=m.sender LEFT JOIN messages p ON m.reply=p.id LEFT JOIN attachments a ON a.message=m.id`;
 
-export function chat({ one, all, run, transaction }, broadcast, files) {
+export function chat({ one, all, run, transaction }, broadcast, files, push) {
   const membership = (room, user) => {
     const row = one(`SELECT r.*,m.role,m.seen,m.archived,m.muted,m.pinned,m.draft
       FROM members m JOIN rooms r ON r.id=m.room WHERE room=? AND user_id=?`, room, user);
@@ -138,8 +138,9 @@ export function chat({ one, all, run, transaction }, broadcast, files) {
         if (file && insert.changes) files.save(insert.lastInsertRowid,user,file);
         const result = one('SELECT id,room FROM messages WHERE sender=? AND nonce=?',user,nonce);
         if (result.room !== room) fail(409,'Message identifier already used.');
-        return result;
+        return { ...result, inserted:Boolean(insert.changes) };
       });
+      if (row.inserted) push.enqueue(room,user);
       broadcast(room,'messages');
       return message(row.id,room);
     }
