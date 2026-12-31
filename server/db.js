@@ -19,6 +19,8 @@ const indexes = {
   admin_recovery_codes: [[{username:1,digest:1},true]],
   push_subscriptions: [[{session:1},true],[{endpoint:1},true]],
   message_bookmarks: [[{user_id:1,message:-1},true]],
+  folders: [[{id:1},true],[{user:1,name_key:1},true]],
+  scheduled_messages: [[{id:1},true],[{user:1,room:1,deliver_at:1}],[{state:1,deliver_at:1}],[{user:1,nonce:1},true],[{expiresAt:1},false,false,0]],
   polls: [[{message:1},true]],
   poll_options: [[{message:1,position:1},true]],
   poll_votes: [[{message:1,position:1,voter:1},true],[{message:1,voter:1}]]
@@ -33,7 +35,7 @@ export async function connect({ uri = process.env.MONGODB_URI, database = proces
     const topology = await db.command({hello:1});
     if (!topology.setName && topology.msg !== 'isdbgrid') throw new Error('MongoDB transactions require a replica set or sharded cluster.');
     for (const [name,definitions] of Object.entries(indexes)) {
-      await db.collection(name).createIndexes(definitions.map(([key,unique,sparse]) => ({key,unique:Boolean(unique),sparse:Boolean(sparse)})));
+      await db.collection(name).createIndexes(definitions.map(([key,unique,sparse,expireAfterSeconds]) => ({key,unique:Boolean(unique),sparse:Boolean(sparse),...(expireAfterSeconds === undefined ? {} : {expireAfterSeconds})})));
     }
   } catch (error) {
     await client.close();

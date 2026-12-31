@@ -12,13 +12,18 @@ test('desktop and mobile accounts can exchange messages through the interface',a
   const database = 'open_chat_browser_'+randomUUID().replaceAll('-','');
   const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
   const setup = await connect({uri,database});
-  const server = (await createApp({database,uri,origin})).listen(port);
-  await once(server,'listening');
+  let server;
   t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    await setup.drop();
-    await setup.close();
+    try {
+      if (server) {
+        await new Promise(resolve => server.close(resolve));
+        await server.dataClosed;
+      }
+      await setup.drop();
+    } finally { await setup.close(); }
   });
+  server = (await createApp({database,uri,origin})).listen(port);
+  await once(server,'listening');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',headless:true});
   try {
     const desktop = await browser.newPage({viewport:{width:1440,height:900}});
@@ -53,6 +58,12 @@ test('desktop and mobile accounts can exchange messages through the interface',a
     const formatted = mobile.getByRole('article').filter({hasText:'Formatted message'});
     await formatted.locator('strong').getByText('Formatted message',{exact:true}).waitFor();
     assert.equal(await formatted.locator('b').count(),0);
+    await desktop.getByRole('button',{name:'Message options'}).last().click();
+    await desktop.getByRole('button',{name:'Forward text'}).click();
+    const forwardDialog = desktop.getByRole('dialog',{name:'Forward text'});
+    await forwardDialog.getByLabel('Destination').selectOption({label:'bob'});
+    await forwardDialog.getByRole('button',{name:'Forward',exact:true}).click();
+    await mobile.getByRole('article').filter({hasText:'Formatted message'}).nth(1).waitFor();
     await desktop.getByRole('button',{name:'Create poll',exact:true}).click();
     const pollDialog = desktop.getByRole('dialog',{name:'Create poll'});
     await pollDialog.getByLabel('Question').fill('Best meeting slot?');
@@ -69,6 +80,21 @@ test('desktop and mobile accounts can exchange messages through the interface',a
     await desktop.getByRole('button',{name:'Save message',exact:true}).click();
     await desktop.getByRole('button',{name:'Saved messages',exact:true}).click();
     await desktop.getByRole('dialog',{name:'Saved messages'}).getByText('Planning',{exact:true}).waitFor();
+    await desktop.getByRole('button',{name:'Close dialog'}).click();
+    await desktop.getByRole('button',{name:'Folders',exact:true}).click();
+    await desktop.getByRole('button',{name:'New folder',exact:true}).click();
+    await desktop.getByLabel('Folder name').fill('Colleagues');
+    await desktop.getByRole('checkbox',{name:'bob',exact:true}).check();
+    await desktop.getByRole('button',{name:'Save folder',exact:true}).click();
+    await desktop.getByRole('button',{name:'Colleagues',exact:true}).waitFor();
+    await desktop.getByRole('button',{name:'Conversation options'}).click();
+    await desktop.getByRole('button',{name:'Schedule a message'}).click();
+    await desktop.getByRole('dialog',{name:'Schedule a message'}).getByLabel('Message',{exact:true}).fill('Later today');
+    await desktop.getByRole('button',{name:'Schedule message'}).click();
+    await desktop.getByRole('dialog',{name:'Scheduled messages'}).getByText('Later today').waitFor();
+    await desktop.getByRole('button',{name:'Cancel message',exact:true}).click();
+    await desktop.getByRole('button',{name:'Cancel scheduled message',exact:true}).click();
+    await desktop.getByText('No scheduled messages',{exact:true}).waitFor();
     await desktop.getByRole('button',{name:'Close dialog'}).click();
     await mobile.getByRole('button',{name:'Back to conversations'}).click();
     await mobile.getByRole('searchbox',{name:'Search people and chats'}).waitFor();

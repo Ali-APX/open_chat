@@ -1,4 +1,6 @@
 import { polls, validatePoll } from './polls.js';
+import { folders } from './folders.js';
+import { scheduledMessages } from './scheduled.js';
 import { clean, fail } from './security.js';
 import { exactText } from './db.js';
 
@@ -195,19 +197,22 @@ export function chat(db,broadcast,files,push) {
     await decorate(page,user);
     const pinned = member.pinned_message && await find('messages',{id:member.pinned_message,room,deleted:null});
     const file = pinned && await find('attachments',{message:pinned.id},{projection:{_id:0,name:1}});
+    const peer = member.type === 'direct' && await find('members',{room,user_id:{$ne:user}});
+    const enabled = peer && (await find('users',{id:peer.user_id},{projection:{_id:0,share_read:1}}))?.share_read !== false;
+    const read = enabled ? peer.shared_seen ?? peer.seen : null;
     return {pinned:pinned ? {id:pinned.id,body:pinned.body,attachment:file?.name ?? null} : null,
       messages:page.reverse(),before:entries.length > 50 ? entries[49].id : null,
-      read:member.type === 'direct' ? (await find('members',{room,user_id:{$ne:user}}))?.seen : null};
+      read};
   }
 
-  async function send(room,user,data) {
+  async function prepare(room,user,data) {
     const nonce = clean(data.nonce,64,16);
     const file = data.file == null ? null : files.check(data.file);
     const draftPoll = data.poll == null ? null : validatePoll(data.poll);
     if (draftPoll && file) fail(400,'Send the attachment separately.');
     const body = clean(data.body,draftPoll ? 240 : 8000,file ? 0 : 1);
     const reply = data.reply == null ? null : Number(data.reply);
-    const result = await transaction(async () => {
+    return transaction(async () => {
       await canSend(room,user);
       const existing = await find('messages',{sender:user,nonce});
       if (existing) {
@@ -222,18 +227,53 @@ export function chat(db,broadcast,files,push) {
       if (draftPoll) await poll.add(id,draftPoll);
       return {entry,inserted:true};
     });
+  }
+
+  async function announce(room,user,result) {
     if (result.inserted) push.enqueue(room,user).catch(() => {});
     await broadcast(room,'messages');
+  }
+
+  async function send(room,user,data) {
+    const result = await prepare(room,user,data);
+    await announce(room,user,result);
     await decorate([result.entry],user);
     return result.entry;
   }
 
-  return async function route({method,path,query,user,body,limit}) {
+  const folderRoute = folders(db);
+  const scheduler = scheduledMessages(db,{canSend,prepare,announce});
+  async function route({method,path,query,user,body,limit}) {
+    if (path.startsWith('/api/folders')) {
+      const result = await folderRoute({method,path,user,body,limit});
+      if (result !== undefined) return result;
+    }
+    if (path.includes('/scheduled')) {
+      const result = await scheduler.route({method,path,user,body,limit});
+      if (result !== undefined) return result;
+    }
     if (path === '/api/rooms' && method === 'GET') return rooms(user);
     if (path === '/api/bookmarks' && method === 'GET') return bookmarks(user,query);
     if (path === '/api/search' && method === 'GET') {
       limit('search:'+user,35);
       return search(user,query);
+    }
+    if (path === '/api/forward' && method === 'POST') {
+      limit('forward:'+user,30);
+      const data = await body();
+      const { source, message, destination } = data;
+      if ([source,message,destination].some(id => !Number.isSafeInteger(id) || id < 1)) fail(400,'Choose valid conversations and a message.');
+      const result = await transaction(async () => {
+        await membership(source,user);
+        const original = await find('messages',{id:message,room:source,deleted:null});
+        if (!original) fail(404,'Message unavailable.');
+        if (!original.body || await find('polls',{message}) || await find('attachments',{message})) {
+          fail(400,'Only text messages can be forwarded.');
+        }
+        return prepare(destination,user,{body:original.body,nonce:data.nonce});
+      });
+      await announce(destination,user,result);
+      return {id:result.entry.id};
     }
     if (path === '/api/rooms' && method === 'POST') {
       limit('create-room:'+user,12);
@@ -352,13 +392,17 @@ export function chat(db,broadcast,files,push) {
     if (action === 'read' && method === 'POST') {
       const latest = Number((await body()).id);
       if (!Number.isSafeInteger(latest) || !await find('messages',{id:latest,room})) fail(400,'Invalid message.');
-      if ((await patch('members',{room,user_id:user,seen:{$lt:latest}},{$set:{seen:latest}})).modifiedCount) await broadcast(room,'read');
+      const share = member.type !== 'direct' || (await find('users',{id:user},{projection:{_id:0,share_read:1}}))?.share_read !== false;
+      const update = {seen:latest,shared_seen:share ? latest : member.shared_seen ?? member.seen};
+      if ((await patch('members',{room,user_id:user,seen:{$lt:latest}},{$set:update})).modifiedCount && share) {
+        await broadcast(room,'read');
+      }
       return {ok:true};
     }
     if (action === 'typing' && method === 'POST') {
       limit('typing:'+user,40);
       await canSend(room,user);
-      await broadcast(room,'typing',{user});
+      if ((await find('users',{id:user},{projection:{_id:0,share_typing:1}}))?.share_typing !== false) await broadcast(room,'typing',{user});
       return {ok:true};
     }
     if (action === 'preferences' && method === 'PATCH') {
@@ -371,5 +415,6 @@ export function chat(db,broadcast,files,push) {
       return {ok:true};
     }
     fail(404,'Unknown endpoint.');
-  };
+  }
+  return {route,runDue:scheduler.runDue};
 }
