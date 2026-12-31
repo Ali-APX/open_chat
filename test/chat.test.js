@@ -79,6 +79,12 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   assert.equal(repeated.data.id,sent.data.id);
   const messages = await call('/rooms/'+room+'/messages',{cookie:bob.cookie});
   assert.deepEqual(messages.data.messages.map(m => m.body),['Hello, Bob']);
+  assert.equal((await call('/me',{method:'PATCH',cookie:bob.cookie,data:{share_read:false,share_typing:false}})).status,200);
+  assert.equal((await call('/rooms/'+room+'/read',{method:'POST',cookie:bob.cookie,data:{id:sent.data.id}})).status,200);
+  assert.equal((await call('/rooms/'+room+'/typing',{method:'POST',cookie:bob.cookie,data:{}})).status,200);
+  assert.equal((await call('/rooms/'+room+'/messages',{cookie:alice.cookie})).data.read,null);
+  assert.equal((await call('/me',{method:'PATCH',cookie:bob.cookie,data:{share_read:true,share_typing:true}})).status,200);
+  assert.equal((await call('/rooms/'+room+'/messages',{cookie:alice.cookie})).data.read,0);
   assert.equal((await call('/rooms/'+room+'/messages',{cookie:eve.cookie})).status,404);
   assert.equal((await call('/rooms/'+room+'/messages/'+sent.data.id,{method:'PATCH',cookie:bob.cookie,data:{body:'Updated'}})).status,403);
   assert.equal((await call('/rooms/'+room+'/messages/'+sent.data.id,{method:'PATCH',cookie:alice.cookie,data:{body:'Updated'}})).status,200);
@@ -139,7 +145,60 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   assert.equal((await call('/rooms/'+channel+'/join',{method:'POST',cookie:bob.cookie,data:{}})).status,200);
   assert.equal((await send(channel,bob,'Subscriber post')).status,403);
   assert.equal((await send(channel,alice,'Channel update')).status,200);
+  const source = await send(privateRoom,bob,'Forward this text');
+  const forwarded = await call('/forward',{method:'POST',cookie:alice.cookie,data:{
+    source:privateRoom,message:source.data.id,destination:channel,nonce:randomUUID()
+  }});
+  assert.equal(forwarded.status,200);
+  const copied = await setup.find('messages',{id:forwarded.data.id,room:channel});
+  assert.equal(copied.sender,alice.id);
+  assert.equal(copied.body,'Forward this text');
+  assert.equal((await call('/forward',{method:'POST',cookie:eve.cookie,data:{
+    source:privateRoom,message:source.data.id,destination:channel,nonce:randomUUID()
+  }})).status,404);
+  assert.equal((await call('/forward',{method:'POST',cookie:bob.cookie,data:{
+    source:privateRoom,message:source.data.id,destination:channel,nonce:randomUUID()
+  }})).status,403);
+
+  const folder = await call('/folders',{method:'POST',cookie:alice.cookie,data:{name:'Projects',rooms:[privateRoom,channel]}});
+  assert.equal(folder.status,200);
+  assert.deepEqual(folder.data.rooms,[privateRoom,channel]);
+  assert.deepEqual((await call('/folders',{cookie:bob.cookie})).data,[]);
+  assert.equal((await call('/folders/'+folder.data.id,{method:'PATCH',cookie:bob.cookie,data:{name:'Other',rooms:[channel]}})).status,404);
+  assert.equal((await call('/folders',{method:'POST',cookie:eve.cookie,data:{name:'Private',rooms:[privateRoom]}})).status,404);
+  assert.equal((await call('/folders',{method:'POST',cookie:alice.cookie,data:{name:'PROJECTS',rooms:[]}})).status,409);
+  assert.equal((await call('/folders/'+folder.data.id,{method:'PATCH',cookie:alice.cookie,data:{name:'Work',rooms:[privateRoom]}})).status,200);
+
+  const scheduledPath = '/rooms/'+privateRoom+'/scheduled';
+  const deliverAt = Date.now()+60_000;
+  const jobBody = {body:'Scheduled original',nonce:randomUUID(),deliverAt};
+  const job = await call(scheduledPath,{method:'POST',cookie:alice.cookie,data:jobBody});
+  assert.equal(job.status,200);
+  assert.deepEqual((await call(scheduledPath,{method:'POST',cookie:alice.cookie,data:jobBody})).data,job.data);
+  assert.deepEqual((await call(scheduledPath,{cookie:bob.cookie})).data,[]);
+  assert.equal((await call(scheduledPath+'/'+job.data.id,{method:'DELETE',cookie:bob.cookie})).status,404);
+  assert.equal((await call(scheduledPath+'/'+job.data.id,{method:'PATCH',cookie:alice.cookie,data:{body:'Scheduled revision',deliverAt}})).status,200);
+  assert.equal(await setup.count('messages',{room:privateRoom,body:'Scheduled revision'}),0);
+  const cancellable = await call(scheduledPath,{method:'POST',cookie:alice.cookie,data:{...jobBody,nonce:randomUUID()}});
+  assert.equal((await call(scheduledPath+'/'+cancellable.data.id,{method:'DELETE',cookie:alice.cookie})).status,200);
+  assert.equal(await setup.count('scheduled_messages',{id:cancellable.data.id}),0);
+  await setup.patch('scheduled_messages',{id:job.data.id},{$set:{deliver_at:Date.now()-1}});
+  for (let i=0;i<30 && !await setup.find('scheduled_messages',{id:job.data.id,state:'sent'});i++) {
+    await new Promise(resolve => setTimeout(resolve,100));
+  }
+  assert.equal(await setup.count('messages',{room:privateRoom,body:'Scheduled revision'}),1);
+  assert.deepEqual((await call(scheduledPath,{cookie:alice.cookie})).data,[]);
+
+  const blockedJob = await call('/rooms/'+room+'/scheduled',{method:'POST',cookie:alice.cookie,
+    data:{body:'Must not be delivered',deliverAt:Date.now()+60_000,nonce:randomUUID()}});
+  assert.equal(blockedJob.status,200);
   assert.equal((await call('/people/'+alice.id+'/block',{method:'POST',cookie:bob.cookie,data:{}})).status,200);
+  await setup.patch('scheduled_messages',{id:blockedJob.data.id},{$set:{deliver_at:Date.now()-1}});
+  for (let i=0;i<30 && !await setup.find('scheduled_messages',{id:blockedJob.data.id,state:'failed'});i++) {
+    await new Promise(resolve => setTimeout(resolve,100));
+  }
+  assert.ok(await setup.find('scheduled_messages',{id:blockedJob.data.id,state:'failed'}));
+  assert.equal(await setup.count('messages',{room,body:'Must not be delivered'}),0);
   assert.equal((await send(room,alice,'Can you see this?')).status,403);
   assert.equal((await call('/people/'+alice.id+'/report',{method:'POST',cookie:bob.cookie,data:{reason:'Unwanted messaging'}})).status,200);
   assert.equal((await call('/admin/dashboard',{cookie:alice.cookie})).status,401);

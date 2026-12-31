@@ -45,6 +45,11 @@
       <nav class="tabs" aria-label="Conversation filters">
         <button type="button" data-filter="all" aria-pressed="true">All chats</button><button type="button" data-filter="group" aria-pressed="false">Groups</button><button type="button" data-filter="channel" aria-pressed="false">Channels</button><button type="button" data-filter="archived" aria-label="Archived conversations" aria-pressed="false" data-icon="archive"></button>
       </nav>
+      <div class="folder-bar">
+        <button type="button" id="unread" class="secondary" data-filter="unread" aria-pressed="false">Unread</button>
+        <button type="button" id="folders" class="secondary">Folders</button>
+        <button type="button" id="active-folder" class="secondary" aria-pressed="true" hidden></button>
+      </div>
       <div id="room-list" class="room-list"></div>
       <div class="account">
         <span class="avatar" id="account-avatar"></span>

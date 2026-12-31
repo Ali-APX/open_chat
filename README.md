@@ -28,7 +28,10 @@ The integration and Chromium tests each use a fresh, randomly named MongoDB data
 
 - Accounts, profile and theme preferences, recovery codes, password changes, and session revocation.
 - Direct messages, public and private groups and channels, discovery and realtime updates.
-- Replies, edits, deletion, read markers, typing, reactions, and drafts.
+- Replies, edits, deletion, read markers, typing, reactions, and drafts. Users can opt out of sharing typing events or direct-chat read receipts. Reads recorded while sharing is off are kept private unless a newer read is later shared.
+- Private conversation folders and an unread filter. Folder membership is saved per account.
+- Text forwarding between conversations the user can access and write to. The forwarded copy carries the forwarding user's identity.
+- Scheduled text messages with revision and cancellation. The application stores queued messages in MongoDB, checks posting permission at delivery, and resumes due messages after a restart. Failed permission checks remain visible on the scheduled list.
 - Saved messages with personal notes, conversation pins, message pins, and message search by text, sender, UTC date, and message type.
 - Safe message formatting with bold, italics, underlining, strikeout, code, links, lists, quotes, and spoilers. Raw HTML is displayed as text.
 - Single-choice and multiple-choice polls, anonymous or public voting, vote revisions, and manual or scheduled closing.

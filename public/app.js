@@ -3,7 +3,7 @@ import { formattedMessage } from './format.js';
 import { icon } from './icons.js';
 
 const $ = id => document.getElementById(id);
-const state = { me:null, rooms:[], selected:null, messages:[], before:null, read:null, filter:'all', mode:'login', composing:null };
+const state = { me:null, rooms:[], folder:null, selected:null, messages:[], before:null, read:null, filter:'all', mode:'login', composing:null };
 const emoji = ['👍','❤️','😂','🎉','👀','🙌'];
 const pollSelections = new Map();
 const dateFormat = new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
@@ -63,6 +63,9 @@ function setMode(mode) {
 }
 function showAuth() {
   state.me = null;
+  state.folder = null;
+  state.filter = 'all';
+  updateTabs();
   pollSelections.clear();
   clearTimeout(retry);
   clearTimeout(syncTimer);
@@ -107,10 +110,15 @@ $('auth-form').onsubmit = async event => {
 
 function renderRooms() {
   const list = $('room-list');
-  const rooms = state.rooms.filter(r => state.filter === 'archived' ? r.archived :
-    !r.archived && (state.filter === 'all' || r.type === state.filter));
+  const selectedFolder = state.filter === 'folder' ? new Set(state.folder?.rooms ?? []) : null;
+  const rooms = state.rooms.filter(room => {
+    if (selectedFolder) return selectedFolder.has(room.id);
+    if (state.filter === 'archived') return room.archived;
+    return !room.archived && (state.filter === 'all' || room.type === state.filter ||
+      (state.filter === 'unread' && room.unread > 0));
+  });
   list.replaceChildren();
-  if (!rooms.length) list.append(node('p','list-empty',state.filter === 'archived' ? 'No archived conversations' : 'No conversations yet'));
+  if (!rooms.length) list.append(node('p','list-empty',state.filter === 'archived' ? 'No archived conversations' : state.filter === 'unread' ? 'No unread conversations' : 'No conversations yet'));
   for (const room of rooms) {
     const row = listRow(room.name,room.draft ? 'Draft: ' + room.draft : room.preview || (room.peer ? '@'+room.peer : room.type),() => openRoom(room.id));
     if (room.id === state.selected) {
@@ -425,6 +433,7 @@ function messageOptions(message) {
     button('Reply',() => beginCompose('reply',message)),
     button('Copy text',async () => { await navigator.clipboard.writeText(message.body); closeDialog(); notify('Copied to clipboard'); })
   ];
+  if (message.body && !message.attachment && !message.poll) actions.push(button('Forward text',() => forwardMessage(message)));
   actions.push(button(message.bookmark !== undefined ? 'Edit saved note' : 'Save message',() => bookmarkMessage(message),'option','bookmark'));
   if (current()?.type === 'direct' || current()?.role === 'owner') {
     const pinned = state.pinned?.id === message.id;
@@ -570,9 +579,12 @@ $('search').oninput = () => {
 };
 function updateTabs() {
   for (const tab of document.querySelectorAll('[data-filter]')) tab.setAttribute('aria-pressed',String(tab.dataset.filter === state.filter));
+  $('active-folder').hidden = state.filter !== 'folder' || !state.folder;
+  $('active-folder').textContent = state.folder?.name ?? '';
 }
 for (const tab of document.querySelectorAll('[data-filter]')) tab.onclick = () => {
   state.filter = tab.dataset.filter;
+  state.folder = null;
   $('search').value = '';
   updateTabs();
   renderRooms();
@@ -580,7 +592,8 @@ for (const tab of document.querySelectorAll('[data-filter]')) tab.onclick = () =
 async function roomOptions() {
   const room = current();
   if (!room) return;
-  const actions = [];
+  const actions = [button('Scheduled messages',() => openScheduled(room))];
+  if (room.type !== 'channel' || room.role !== 'member') actions.unshift(button('Schedule a message',() => scheduleEditor(room)));
   for (const [key,label,inverse] of [['pinned','Pin conversation','Unpin conversation'],['muted','Mute conversation','Unmute conversation'],['archived','Archive conversation','Unarchive conversation']]) {
     actions.push(button(room[key] ? inverse : label,async () => {
       await api('/rooms/'+room.id+'/preferences','PATCH',{ [key]:!room[key] });
@@ -648,6 +661,17 @@ function settings() {
   appearance.append(select);
   const section = node('div','dialog-section');
   if (me.pushKey && 'PushManager' in window && 'Notification' in window) section.append(button('Browser notifications',notificationSettings));
+  section.append(button('Privacy',() => {
+    const read = field('Share read receipts in direct chats','share_read',{type:'checkbox',value:'yes'});
+    const typing = field('Share typing indicators','share_typing',{type:'checkbox',value:'yes'});
+    read.firstElementChild.checked = me.share_read !== false;
+    typing.firstElementChild.checked = me.share_typing !== false;
+    dialog('Privacy',form([read,typing],'Save privacy settings',async data => {
+      state.me = await api('/me','PATCH',{share_read:data.share_read === 'yes',share_typing:data.share_typing === 'yes'});
+      closeDialog();
+      notify('Privacy settings saved');
+    }));
+  }));
   section.append(button('Change password',() => {
     dialog('Change password',node('small','','Changing your password signs out other sessions and invalidates recovery codes.'),form([
       field('Current password','current',{type:'password',required:true}),
@@ -882,3 +906,134 @@ $('create-poll').onclick = () => {
     if (current()?.id === room.id) await refreshThread({bottom:true});
   }));
 };
+
+function forwardMessage(message) {
+  const selector = node('select');
+  selector.name = 'destination';
+  selector.required = true;
+  const prompt = node('option','','Choose a conversation');
+  prompt.value = '';
+  selector.append(prompt);
+  for (const room of state.rooms) {
+    if (room.type === 'channel' && room.role === 'member') continue;
+    const option = node('option','',room.name);
+    option.value = room.id;
+    selector.append(option);
+  }
+  const label = node('label','','Destination');
+  label.append(selector);
+  const nonce = crypto.randomUUID();
+  dialog('Forward text',form([label],'Forward',async data => {
+    await api('/forward','POST',{source:message.room,message:message.id,destination:Number(data.destination),nonce});
+    closeDialog();
+    await refreshRooms();
+    if (current()?.id === Number(data.destination)) await refreshThread({bottom:true});
+    notify('Message forwarded');
+  }));
+}
+
+function openFolder(folder) {
+  state.folder = folder;
+  state.filter = 'folder';
+  $('search').value = '';
+  updateTabs();
+  renderRooms();
+  closeDialog();
+}
+
+function folderEditor(folder) {
+  const available = new Map(state.rooms.map(room => [room.id,room.name]));
+  const checked = new Set(folder?.rooms ?? []);
+  const choices = node('fieldset','folder-choices');
+  choices.append(node('legend','','Conversations'));
+  for (const [id,name] of available) {
+    const label = node('label','check-label');
+    const input = node('input');
+    input.type = 'checkbox';
+    input.name = 'room';
+    input.value = id;
+    input.checked = checked.has(id);
+    label.append(input,document.createTextNode(name));
+    choices.append(label);
+  }
+  if (!available.size) choices.append(node('small','','No conversations available'));
+  const editor = form([field('Folder name','name',{value:folder?.name ?? '',max:36,required:true}),choices],
+    'Save folder',async data => {
+      const current = new FormData(editor);
+      const rooms = current.getAll('room').map(Number);
+      // The room list can be paginated independently of a folder's membership.
+      for (const id of checked) if (!available.has(id)) rooms.push(id);
+      const saved = await api('/folders'+(folder ? '/'+folder.id : ''),folder ? 'PATCH' : 'POST',{name:data.name,rooms});
+      openFolder(saved);
+    });
+  const actions = [editor];
+  if (folder) actions.push(button('Delete folder',() => dialog('Delete this folder?',
+    button('Delete folder',async () => {
+      await api('/folders/'+folder.id,'DELETE');
+      if (state.folder?.id === folder.id) {
+        state.folder = null;
+        state.filter = 'all';
+        updateTabs();
+        renderRooms();
+      }
+      await openFolders();
+    },'option danger'),button('Cancel',() => folderEditor(folder))),'option danger'));
+  dialog(folder ? 'Edit folder' : 'New folder',...actions);
+}
+
+async function openFolders() {
+  const folders = await api('/folders');
+  const rows = folders.map(folder => {
+    const row = node('div','folder-row');
+    row.append(button(folder.name,() => openFolder(folder),'option'),
+      button('Edit',() => folderEditor(folder),'secondary'));
+    return row;
+  });
+  dialog('Conversation folders',...rows,button('New folder',() => folderEditor(null),'primary'));
+}
+
+function localDateTime(timestamp) {
+  const date = new Date(timestamp);
+  return new Date(timestamp-date.getTimezoneOffset()*60_000).toISOString().slice(0,16);
+}
+
+function scheduleEditor(room,job) {
+  const nonce = job ? null : crypto.randomUUID();
+  const draft = current()?.id === room.id && !state.composing ? $('message').value : '';
+  dialog(job ? 'Edit scheduled message' : 'Schedule a message',form([
+    field('Message','body',{type:'textarea',value:job?.body ?? draft,max:8000,required:true}),
+    field('Send at (local time)','deliverAt',{type:'datetime-local',
+      value:localDateTime(job ? Math.max(job.deliver_at,Date.now()+60_000) : Date.now()+600_000),required:true})
+  ],job ? 'Save changes' : 'Schedule message',async data => {
+    await api('/rooms/'+room.id+'/scheduled'+(job ? '/'+job.id : ''),job ? 'PATCH' : 'POST',{
+      body:data.body,deliverAt:new Date(data.deliverAt).getTime(),nonce
+    });
+    if (!job && draft && current()?.id === room.id && $('message').value === draft && !state.composing && !selectedFile) {
+      $('message').value = '';
+      $('message').dispatchEvent(new Event('input'));
+      flushDraft();
+    }
+    await openScheduled(room);
+  }));
+}
+
+async function openScheduled(room) {
+  const jobs = await api('/rooms/'+room.id+'/scheduled');
+  const rows = jobs.map(job => {
+    const row = node('article','saved-card');
+    const actions = node('div','chip-row');
+    actions.append(button('Edit',() => scheduleEditor(room,job),'secondary'),button('Cancel message',() => {
+      dialog('Cancel this message?',button('Cancel scheduled message',async () => {
+        await api('/rooms/'+room.id+'/scheduled/'+job.id,'DELETE');
+        await openScheduled(room);
+      },'option danger'),button('Keep message',() => openScheduled(room)));
+    },'secondary'));
+    row.append(node('small','',job.state === 'failed' ? 'Needs attention · '+job.error :
+      dateFormat.format(job.deliver_at)+' · '+timeFormat.format(job.deliver_at)),formattedMessage(job.body),actions);
+    return row;
+  });
+  dialog('Scheduled messages',...(rows.length ? rows : [node('p','list-empty','No scheduled messages')]));
+}
+
+$('folders').onclick = asyncAction(openFolders);
+$('active-folder').onclick = asyncAction(openFolders);

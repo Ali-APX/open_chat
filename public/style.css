@@ -173,3 +173,10 @@ input[type=checkbox] { width:auto }
 .saved-search { margin-bottom:8px }
 .saved-card { display:grid; gap:5px; border-bottom:1px solid var(--line); padding:8px 0; overflow-wrap:anywhere }
 @media (max-width:380px) { .search-filters { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+.folder-bar { display:flex; flex-wrap:wrap; gap:5px; padding:7px 9px; border-bottom:1px solid var(--line) }
+.folder-bar button { min-height:32px; padding:4px 8px; font-size:.8rem }
+.folder-bar button[aria-pressed=true] { background:var(--soft); color:var(--accent) }
+.folder-row { display:flex; justify-content:space-between; align-items:center; gap:8px }
+.folder-row .option { flex:1; overflow-wrap:anywhere; min-width:0 }
+.folder-choices { max-height:240px; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:9px }
+.folder-choices .check-label { padding:5px 0; overflow-wrap:anywhere }

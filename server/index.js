@@ -39,7 +39,7 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
     const record = await find('sessions',{token:key,expires:{$gt:Date.now()}});
     if (!record) return null;
     return find('users',{id:record.user_id,suspended:0},{
-      projection:{_id:0,id:1,username:1,display:1,bio:1,theme:1,created:1}
+      projection:{_id:0,id:1,username:1,display:1,bio:1,theme:1,created:1,share_read:1,share_typing:1}
     });
   }
   const profile = user => ({...user,attachments:files.enabled,pushKey:push.publicKey});
@@ -54,7 +54,7 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
   function revoke(user,key) {
     for (const ws of connections.get(user) ?? []) if (!key || ws.key === key) ws.close(1008,'Session ended');
   }
-  const chatRoute = chat(db,broadcast,files,push);
+  const messaging = chat(db,broadcast,files,push);
   const adminRoute = administration(db,secure,revoke,adminMfa(adminMfaKey),passwordWork);
   async function revokeSessions(filter) {
     const sessions = await list('sessions',filter,{projection:{_id:0,token:1}});
@@ -133,7 +133,13 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
       const data = await body();
       const theme = data.theme ?? user.theme;
       if (!['system','light','dark'].includes(theme)) fail(400,'Invalid theme.');
-      await patch('users',{id:user.id},{$set:{ display:clean(data.display ?? user.display,60),bio:clean(data.bio ?? user.bio,300),theme }});
+      const updates = {display:clean(data.display ?? user.display,60),bio:clean(data.bio ?? user.bio,300),theme};
+      for (const key of ['share_read','share_typing']) {
+        if (!Object.hasOwn(data,key)) continue;
+        if (typeof data[key] !== 'boolean') fail(400,'Invalid privacy preference.');
+        updates[key] = data[key];
+      }
+      await patch('users',{id:user.id},{$set:updates});
       return profile(await session(key));
     }
     if (path === '/api/push' && method === 'GET') return push.get(key);
@@ -207,7 +213,7 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
       return;
     }
     const messageUpload = method === 'POST' && /^\/api\/rooms\/\d+\/messages$/.test(path) && files.enabled;
-    return chatRoute({method,path,query,user:user.id,body:messageUpload ? () => body(4*Math.ceil(fileLimit/3)+40_000) : body,limit});
+    return messaging.route({method,path,query,user:user.id,body:messageUpload ? () => body(4*Math.ceil(fileLimit/3)+40_000) : body,limit});
   }
 
   const server = http.createServer({ requestTimeout:15_000, headersTimeout:10_000 }, async (req,res) => {
@@ -271,8 +277,13 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
     }
   },25_000);
   heartbeat.unref();
+  const delivery = setInterval(() => messaging.runDue().catch(error => {
+    console.error('Scheduled message scan:',error.name,error.code ?? '');
+  }),1000);
+  delivery.unref();
   server.on('close',() => {
     clearInterval(heartbeat);
+    clearInterval(delivery);
     for (const ws of sockets.clients) ws.terminate();
     sockets.close();
     push.stop();
