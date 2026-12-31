@@ -12,7 +12,7 @@ For a fresh deployment on Runflare or another Node.js host:
 
 Standalone uses a durable undo log and serializes database operations within the app process. The application database account needs write permission for the lock and journal collections. Other processes must not write directly to the app database while Open Chat is running. Stop the app before using maintenance scripts that open the database through the application adapter. MongoDB must support journaled writes.
 
-A forced stop or an ambiguous write failure can leave the exclusive lock in place. Stop **every** instance using that database, then run `npm run recover:standalone -- --all-instances-stopped` with the same `MONGODB_URI` and an explicitly set `MONGODB_DATABASE`. The command reverses incomplete writes and removes the stale lock. Start one app instance again. Never run recovery while an instance is still running. Standalone mode does not support overlapping deployments or multiple app replicas.
+After an idle stop, a new process waits for the old lease to expire and then takes ownership automatically. A lock from the previous release without a lease gets one short grace period. A forced stop during a write or an ambiguous write failure can still leave the exclusive lock in place. Stop **every** instance using that database, then run `npm run recover:standalone -- --all-instances-stopped` with the same `MONGODB_URI` and an explicitly set `MONGODB_DATABASE`. The command reverses incomplete writes and removes the stale lock. Start one app instance again. Never run recovery while an instance is still running. Standalone mode does not support overlapping deployments or multiple app replicas.
 
 ## Server selection timeout
 
