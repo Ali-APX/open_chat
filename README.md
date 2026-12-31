@@ -45,6 +45,12 @@ docker run -d --name open-chat \
   open-chat
 ```
 
+If your build runs behind a TLS-inspecting proxy, mount its trusted CA at build time. For Codex Cloud:
+
+```sh
+docker build --secret "id=proxy_ca,src=$CODEX_PROXY_CERT" -t open-chat .
+```
+
 Set `ATTACHMENT_KEY` through your deployment secret manager to enable attachments. Generate a base64-encoded random 32-byte key using a trusted generator such as `openssl rand -base64 32`. Preserve the same key across restarts and store a protected backup. Files encrypted with a lost key become unreadable. Use SQLite's backup facilities for consistent backups of the live database, and verify restoration separately.
 
 For initial administrator provisioning, run the following command using a password obtained from a protected secret source. Keep that value out of shell arguments and command history. Restrict access to the administration interface at the reverse proxy before exposing an instance.
