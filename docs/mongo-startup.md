@@ -14,6 +14,16 @@ Standalone uses a durable undo log and serializes database operations within the
 
 A forced stop or an ambiguous write failure can leave the exclusive lock in place. Stop **every** instance using that database, then run `npm run recover:standalone -- --all-instances-stopped` with the same `MONGODB_URI` and an explicitly set `MONGODB_DATABASE`. The command reverses incomplete writes and removes the stale lock. Start one app instance again. Never run recovery while an instance is still running. Standalone mode does not support overlapping deployments or multiple app replicas.
 
+## Server selection timeout
+
+At startup the driver waits up to 30 seconds for a suitable MongoDB server. If it times out, verify that the MongoDB service is healthy, and that Open Chat and MongoDB share the same private network on your host. Use the connection address supplied to the Node.js service by the provider. Run connectivity checks from the Node.js service, where private hostnames are expected to resolve. For example, check a private hostname and port without including credentials:
+
+```sh
+node -e 'const s=require("node:net").connect(27017,process.argv[1]);s.setTimeout(5000,()=>s.destroy(new Error("TCP connection timed out")));s.once("connect",()=>{console.log("MongoDB port reachable");s.end()});s.once("error",e=>{console.error(e.code||e.message);process.exitCode=1})' mongo-private-hostname
+```
+
+If TCP is reachable, check the provider's TLS, authentication database, and topology options. Use the existing standalone URI without an added `replicaSet` option. A successful TCP check alone does not confirm MongoDB authentication.
+
 ## Managed deployment
 
 Use a replica set or sharded MongoDB service and copy its connection URI into `MONGODB_URI` in the Open Chat service settings. Keep `MONGODB_DATABASE` set to the intended database. Restart the app and check `GET /api/health`.
