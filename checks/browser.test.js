@@ -12,13 +12,18 @@ test('desktop and mobile accounts can exchange messages through the interface',a
   const database = 'open_chat_browser_'+randomUUID().replaceAll('-','');
   const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
   const setup = await connect({uri,database});
-  const server = (await createApp({database,uri,origin})).listen(port);
-  await once(server,'listening');
+  let server;
   t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
-    await setup.drop();
-    await setup.close();
+    try {
+      if (server) {
+        await new Promise(resolve => server.close(resolve));
+        await server.dataClosed;
+      }
+      await setup.drop();
+    } finally { await setup.close(); }
   });
+  server = (await createApp({database,uri,origin})).listen(port);
+  await once(server,'listening');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',headless:true});
   try {
     const desktop = await browser.newPage({viewport:{width:1440,height:900}});

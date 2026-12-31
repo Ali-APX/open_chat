@@ -277,17 +277,24 @@ export async function createApp({ database,uri, origin = 'http://localhost:3000'
     }
   },25_000);
   heartbeat.unref();
-  const delivery = setInterval(() => messaging.runDue().catch(error => {
-    console.error('Scheduled message scan:',error.name,error.code ?? '');
-  }),1000);
+  let deliveryWork;
+  const delivery = setInterval(() => {
+    if (deliveryWork) return;
+    deliveryWork = messaging.runDue().catch(error => {
+      console.error('Scheduled message scan:',error.name,error.code ?? '');
+    }).finally(() => { deliveryWork = null; });
+  },1000);
   delivery.unref();
-  server.on('close',() => {
-    clearInterval(heartbeat);
-    clearInterval(delivery);
-    for (const ws of sockets.clients) ws.terminate();
-    sockets.close();
-    push.stop();
-    db.close().catch(() => {});
+  server.dataClosed = new Promise((resolve,reject) => {
+    server.once('close',() => {
+      clearInterval(heartbeat);
+      clearInterval(delivery);
+      for (const ws of sockets.clients) ws.terminate();
+      sockets.close();
+      push.stop();
+      Promise.resolve(deliveryWork).finally(() => db.close()).then(resolve,reject);
+    });
   });
+  server.dataClosed.catch(error => console.error('Database shutdown:',error.name));
   return server;
 }

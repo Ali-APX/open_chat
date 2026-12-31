@@ -31,14 +31,18 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   await setup.add('admins',{username:'operator',password:await hashPassword(adminPassword)});
   await storeAdminEnrollment(setup,'operator',enrollment);
   const vapid = {...generateVAPIDKeys(),subject:'mailto:test@example.test'};
-  const server = (await createApp({database,uri,origin,attachmentKey:randomBytes(32).toString('base64'),adminMfaKey,vapid})).listen(port,'127.0.0.1');
   let ws;
+  let server;
   t.after(async () => {
     ws?.terminate();
-    await new Promise(resolve => server.close(resolve));
+    if (server) {
+      await new Promise(resolve => server.close(resolve));
+      await server.dataClosed;
+    }
     await setup.drop();
     await setup.close();
   });
+  server = (await createApp({database,uri,origin,attachmentKey:randomBytes(32).toString('base64'),adminMfaKey,vapid})).listen(port,'127.0.0.1');
   await once(server,'listening');
 
   const call = async (path,{method='GET',data,cookie='',requestOrigin=origin} = {}) => {
