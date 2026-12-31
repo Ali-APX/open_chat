@@ -40,9 +40,9 @@ export function adminMfa(keyValue) {
   };
 }
 
-export function storeAdminEnrollment(sql,name,enrollment) {
-  sql.run('UPDATE admins SET mfa_secret=?,last_totp_step=-1 WHERE username=?',enrollment.sealed,name);
-  sql.run('DELETE FROM admin_sessions WHERE username=?',name);
-  sql.run('DELETE FROM admin_recovery_codes WHERE username=?',name);
-  for (const code of enrollment.codes) sql.run('INSERT INTO admin_recovery_codes VALUES (?,?)',name,digest(code));
+export async function storeAdminEnrollment(db,name,enrollment) {
+  await db.patch('admins',{username:name},{$set:{mfa_secret:enrollment.sealed,last_totp_step:-1}});
+  await db.remove('admin_sessions',{username:name});
+  await db.remove('admin_recovery_codes',{username:name});
+  for (const code of enrollment.codes) await db.add('admin_recovery_codes',{username:name,digest:digest(code)});
 }

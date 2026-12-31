@@ -4,7 +4,7 @@ import { clean, fail } from './security.js';
 export const fileLimit = 2 * 1024 * 1024;
 const quota = 32 * 1024 * 1024;
 
-export function attachments(keyValue, {one,run}) {
+export function attachments(keyValue, {find,add,aggregate}) {
   const key = keyValue ? Buffer.from(keyValue,'base64') : null;
   if (key && key.length !== 32) throw new Error('ATTACHMENT_KEY must contain a base64-encoded 32-byte key.');
   function check(data) {
@@ -22,18 +22,20 @@ export function attachments(keyValue, {one,run}) {
     if (!mime) fail(400,'Choose a PNG, JPEG, or PDF file.');
     return {name,mime,content};
   }
-  function save(id,user,{name,mime,content}) {
-    const used = one('SELECT coalesce(sum(size),0) AS bytes FROM attachments WHERE owner=?',user).bytes;
+  async function save(id,user,{name,mime,content}) {
+    const [usage] = await aggregate('attachments',[{$match:{owner:user}},{$group:{_id:null,bytes:{$sum:'$size'}}}]);
+    const used = usage?.bytes ?? 0;
     if (used+content.length > quota) fail(413,'Attachment storage quota exceeded.');
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm',key,iv);
     cipher.setAAD(Buffer.from(String(id)));
     const encrypted = Buffer.concat([cipher.update(content),cipher.final()]);
-    run('INSERT INTO attachments VALUES (?,?,?,?,?,?,?,?)',id,user,name,mime,content.length,iv,cipher.getAuthTag(),encrypted);
+    await add('attachments',{message:id,owner:user,name,mime,size:content.length,iv,tag:cipher.getAuthTag(),content:encrypted});
   }
-  function download(room,message,user) {
-    const row = one(`SELECT a.* FROM attachments a JOIN messages m ON m.id=a.message JOIN members p ON p.room=m.room
-      WHERE m.id=? AND m.room=? AND p.user_id=? AND m.deleted IS NULL`,message,room,user);
+  async function download(room,message,user) {
+    const allowed = await find('members',{room,user_id:user});
+    const entry = allowed && await find('messages',{id:message,room,deleted:null});
+    const row = entry && await find('attachments',{message});
     if (!row) fail(404,'Attachment unavailable.');
     if (!key) fail(503,'Attachments are unavailable.');
     const decipher = createDecipheriv('aes-256-gcm',key,row.iv);

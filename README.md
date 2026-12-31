@@ -1,17 +1,20 @@
 # Open Chat
 
-Open Chat is a self-hostable messaging application with a browser client, a Node.js HTTP and WebSocket server, and a SQLite database. This repository ships the messaging foundation and its first security upgrade.
+Open Chat is a self-hostable browser messaging application. The Node.js server uses MongoDB for application data and WebSockets for realtime updates. The database must be a replica set or a sharded deployment so related updates can commit in a transaction.
 
 ## Local development
 
-Requires Node.js 24 and npm. Chromium is required for the browser test.
+Requires Node.js 24 and a MongoDB replica set. The optional local Compose configuration binds its development-only database to loopback.
 
 ```sh
+docker compose -f compose.dev.yaml up -d
+docker compose -f compose.dev.yaml exec mongo mongosh --quiet --eval 'rs.initiate({_id:"openchat",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+cp .env.example .env
 npm ci
 npm start
 ```
 
-Open `http://localhost:3000`. Use the same hostname as `APP_ORIGIN` so cookie-authenticated requests and WebSockets pass the origin check. Accounts require a username and a password of at least 12 characters. Copy `.env.example` to `.env` when you need custom settings.
+Initialize the replica set only once. Wait for a writable primary before starting the application. Open `http://localhost:3000` using the exact hostname in `APP_ORIGIN`.
 
 ```sh
 npm run build
@@ -19,64 +22,58 @@ npm test
 npm run test:browser
 ```
 
-There is no frontend compilation step. The build command checks JavaScript syntax. The browser test uses Chromium via Playwright. Set `CHROMIUM_PATH` when Chromium is installed elsewhere. Both integration suites provision their own accounts.
+The integration and Chromium tests each use a fresh, randomly named MongoDB database on the local replica set. Set `MONGODB_TEST_URI` to run against a different test replica set and `CHROMIUM_PATH` for a custom Chromium executable.
 
-## Implemented workflows
+## Features
 
-- Account registration, login, profile and theme preferences, session listing and revocation, password changes, and recovery codes. Each successful recovery invalidates all outstanding codes and sessions for that account.
-- Private direct chats, public and private groups and channels, member addition, public discovery and joining, and owner-only channel posts.
-- Text messaging, replies, reaction toggles, editing, deletion, read markers, typing events, search, conversation pinning and archiving, and server-side drafts. WebSockets signal changes. The client reloads persisted state on reconnect. Sends use an idempotency key.
-- Contact addition and removal from user profiles, direct-message blocking, and account reports.
-- Optional PNG, JPEG, and PDF attachments, with file signatures, a 2 MiB limit, a 32 MiB user quota, encrypted storage, and membership-checked downloads. Downloads use attachment disposition.
-- A separate administration interface at `/admin` for aggregate counts, report review, account suspension, and audit history. Administrative sign-in requires a password and a TOTP or single-use recovery code. Administrative routes have no message history access.
-- Responsive desktop and mobile navigation, a web app manifest, and an offline cache limited to the public application shell. Optional Web Push sends generic activity notifications and respects conversation muting.
+- Accounts, profile and theme preferences, recovery codes, password changes, and session revocation.
+- Direct messages, public and private groups and channels, discovery and realtime updates.
+- Replies, edits, deletion, read markers, typing, reactions, and drafts.
+- Saved messages with personal notes, conversation pins, message pins, and message search by text, sender, UTC date, and message type.
+- Safe message formatting with bold, italics, underlining, strikeout, code, links, lists, quotes, and spoilers. Raw HTML is displayed as text.
+- Single-choice and multiple-choice polls, anonymous or public voting, vote revisions, and manual or scheduled closing.
+- Optional PNG, JPEG, and PDF attachments with server-key encryption, upload validation, storage quotas, and membership-checked downloads.
+- Administrator MFA, reports and suspensions, audit history, and optional privacy-preserving Web Push.
 
-## Deploy a single instance
+## Configuration and deployment
 
-Provide a TLS reverse proxy, a persistent volume, and an exact HTTPS `APP_ORIGIN`. The proxy must forward WebSocket upgrades for `/live`. Keep the application listener behind the proxy. The health endpoint is `GET /api/health`.
+Use a managed MongoDB replica set or a monitored, authenticated replica set with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
+
+Set secrets through your deployment secret manager or a protected environment file.
+
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI` | Required replica-set URI |
+| `MONGODB_DATABASE` | Destination database, defaults to `open_chat` |
+| `APP_ORIGIN` | Exact public HTTPS origin |
+| `ATTACHMENT_KEY` | Optional base64-encoded random 32-byte key for attachment encryption |
+| `ADMIN_MFA_KEY` | Separate base64-encoded random 32-byte key required for admin login |
+| `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Optional Web Push keys and operator contact URI |
 
 ```sh
-docker build -t open-chat .
-docker volume create open-chat-data
-docker run -d --name open-chat \
-  --mount source=open-chat-data,target=/app/data \
-  -p 127.0.0.1:3000:3000 \
-  -e APP_ORIGIN=https://chat.example.com \
-  open-chat
+docker compose up --build -d
 ```
 
-If your build runs behind a TLS-inspecting proxy, mount its trusted CA at build time. For Codex Cloud:
+In a TLS-inspecting build environment such as Codex Cloud, build the image with the trusted proxy CA mounted as a BuildKit secret:
 
 ```sh
 docker build --secret "id=proxy_ca,src=$CODEX_PROXY_CERT" -t open-chat .
 ```
 
-Set `ATTACHMENT_KEY` through your deployment secret manager to enable attachments. Generate a base64-encoded random 32-byte key using a trusted generator such as `openssl rand -base64 32`. Preserve the same key across restarts and store a protected backup. Files encrypted with a lost key become unreadable. Use SQLite's backup facilities for consistent backups of the live database, and verify restoration separately.
-
-Alternatively, set an HTTPS `APP_ORIGIN` in a protected `.env` and run `docker compose up --build -d`. Configure your reverse proxy to terminate TLS, redirect HTTP to HTTPS, and pass WebSocket upgrades. Restrict `/admin`, `/admin.js` and `/api/admin/*` to an administrative network or access gateway. Keep the loopback binding in the Compose configuration. Monitor `/api/health` through the HTTPS proxy. Behind a shared proxy, application IP limits apply to the proxy connection. Enforce per-client abuse limits at the reverse proxy or access gateway.
+Monitor `GET /api/health` through the HTTPS reverse proxy. Preserve the attachment and MFA keys independently of backups. Test backup restoration into a separate database before relying on your provider's backups. For self-hosted replica sets use MongoDB Database Tools and a consistent dump or managed snapshot. Enforce per-client abuse limits at the reverse proxy. Run a single application process until realtime fan-out and limits are shared across processes.
 
 ### Administrator enrollment
 
-Set `ADMIN_MFA_KEY` to a separate base64-encoded random 32-byte key in the deployment secret manager. Back up the key separately from the database. Migration 004 invalidates old administrator sessions. Existing administrators must enroll using `--reset` before signing in again.
+Provide the administrator password via standard input from a protected secret source. Transfer the resulting mode-0600 enrollment file securely, enroll the authenticator, store recovery codes separately, and remove the enrollment file after transfer. Use `--reset` with a new filename to rotate the password, MFA credentials and recovery codes and revoke current administrator sessions.
 
 ```sh
-docker compose exec -T app node server/provision-admin.js operator /app/data/admin-enrollment.json < /path/to/protected/admin-password
+docker compose exec -T app node server/provision-admin.js operator /app/operator/initial-enrollment.json < /path/to/protected/admin-password
 ```
 
-The command creates a new mode-0600 file containing the authenticator enrollment URI and recovery codes. Transfer it securely to the administrator, import the URI into an authenticator, store the recovery codes separately, and remove the enrollment file before backing up the volume. Keep the password out of command arguments and history. Authorized operators can reset access by running the same command with `--reset` and a new password and enrollment filename. Reset replaces the authenticator and recovery codes and revokes existing administrator sessions.
+### Data cutover from the previous release
 
-### Browser notifications
-
-Set `VAPID_SUBJECT` to an operator contact URI such as `mailto:ops@example.org`. Generate VAPID keys using `npm exec -- web-push generate-vapid-keys` in a trusted terminal. Store `VAPID_PRIVATE_KEY` in your deployment secret manager and provide the paired `VAPID_PUBLIC_KEY`. Enable notifications under Settings on a supported browser using HTTPS. Signing out or revoking a session removes its subscription. The server sends an empty push payload to supported provider endpoints. The service worker displays generic activity and opens Open Chat when clicked. Delivery is best effort. Configure and verify real push delivery on your deployment before relying on it.
-
-### Backups
-
-Run `node server/backup.js /protected/path/chat-backup.sqlite` with `DATABASE_PATH` pointing to the live database. The helper uses SQLite's online backup API and refuses to overwrite an existing backup. Store backups in encrypted off-host storage, retain the separate deployment keys, and rehearse restoration into a fresh volume without replacing the live database. Test reading the restored database before redirecting production traffic.
-
-Migrations are applied on startup. The Node process uses SQLite WAL and in-memory WebSocket fan-out and rate limits. Deploy a single application process against this database.
+Quiesce writes to the previous release and take a verified backup before exporting. Use the export procedure in [the migration guide](docs/mongo-cutover.md). Import into an empty MongoDB database and preserve numeric identifiers and encryption keys. Browser sessions and push subscriptions are recreated after users sign back in and opt in again. Retain the old backup separately until acceptance is complete.
 
 ## Release limitations
 
-This build is a development foundation. Messages are stored as plaintext in SQLite. Attachment encryption uses a server-held key. End-to-end encryption, device identity verification, and key distribution are unimplemented.
-
-Other specification items remain open, including administrative role delegation, invitation and join-request management, advanced group moderation, broader file support and malware scanning, voice and video capture, exports and account deletion, distributed operation, and load testing. The browser checks use Chromium desktop and a mobile viewport. Device, Safari, deployment, independent security review, and production-readiness checks remain outstanding.
+Message contents are readable by the database operator. Attachment encryption uses a server-held key. End-to-end encryption, live push delivery verification, and the remaining product work are tracked in the [feature matrix](docs/feature-matrix.md).

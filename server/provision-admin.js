@@ -1,6 +1,6 @@
 import { openSync, closeSync, writeFileSync, unlinkSync } from 'node:fs';
 import { adminMfa, storeAdminEnrollment } from './admin-mfa.js';
-import { connect, statements } from './db.js';
+import { connect } from './db.js';
 import { hashPassword, username, validPassword } from './security.js';
 
 const [, , rawName, enrollmentPath, operation] = process.argv;
@@ -23,27 +23,32 @@ password = password.replace(/\r?\n$/,'');
 if (!validPassword(password) || password.length < 16) throw new Error('Use an administrator password of at least 16 characters.');
 
 const hash = await hashPassword(password);
-const db = connect(process.env.DATABASE_PATH ?? './data/chat.sqlite');
+const db = await connect();
 let created = false;
 try {
-  const sql = statements(db);
-  sql.transaction(() => {
-    const current = sql.one('SELECT 1 FROM admins WHERE username=?',name);
-    if (reset ? !current : sql.one('SELECT 1 FROM admins LIMIT 1')) {
+  const current = await db.find('admins',{username:name});
+  if (reset ? !current : await db.find('admins',{})) {
+    throw new Error(reset ? 'Administrator unavailable.' : 'An administrator already exists. Use --reset for operator recovery.');
+  }
+  const fd = openSync(enrollmentPath,'wx',0o600);
+  created = true;
+  try {
+    writeFileSync(fd,JSON.stringify({ authenticator:enrollment.uri, recoveryCodes:enrollment.codes },null,2)+'\n');
+  } finally { closeSync(fd); }
+  await db.transaction(async () => {
+    await db.patch('counters',{_id:'admin-provisioning'},{$inc:{value:1}},{upsert:true});
+    const current = await db.find('admins',{username:name});
+    if (reset ? !current : await db.find('admins',{})) {
       throw new Error(reset ? 'Administrator unavailable.' : 'An administrator already exists. Use --reset for operator recovery.');
     }
-    const fd = openSync(enrollmentPath,'wx',0o600);
-    created = true;
-    try {
-      writeFileSync(fd,JSON.stringify({ authenticator:enrollment.uri, recoveryCodes:enrollment.codes },null,2)+'\n');
-    } finally { closeSync(fd); }
-    if (reset) sql.run('UPDATE admins SET password=? WHERE username=?',hash,name);
-    else sql.run('INSERT INTO admins(username,password) VALUES (?,?)',name,hash);
-    storeAdminEnrollment(sql,name,enrollment);
-    sql.run('INSERT INTO audit(actor,action,target,created) VALUES (?,?,?,?)',name,reset ? 'admin.operator_reset' : 'admin.provision','',Date.now());
+    if (reset) await db.patch('admins',{username:name},{$set:{password:hash}});
+    else await db.add('admins',{username:name,password:hash});
+    await storeAdminEnrollment(db,name,enrollment);
+    await db.add('audit',{id:await db.next('audit'),actor:name,
+      action:reset ? 'admin.operator_reset' : 'admin.provision',target:'',created:Date.now()});
   });
   console.log('Administrator enrolled. Transfer the protected enrollment file to your password manager.');
 } catch (error) {
   if (created) unlinkSync(enrollmentPath);
   throw error;
-} finally { db.close(); }
+} finally { await db.close(); }

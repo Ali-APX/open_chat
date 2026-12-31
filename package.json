@@ -9,10 +9,11 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/start.js",
     "test": "node --test test/*.test.js",
-    "build": "node --check server/start.js && find server public -name \"*.js\" -exec node --check {} +",
+    "build": "node --check server/start.js && find server public tools -name \"*.js\" -exec node --check {} +",
     "test:browser": "node --test checks/browser.test.js"
   },
   "dependencies": {
+    "mongodb": "8.0.0",
     "otpauth": "9.6.0",
     "web-push": "4.0.0",
     "ws": "^8.21.1"

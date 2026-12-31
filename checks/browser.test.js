@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { connect } from '../server/db.js';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -7,9 +9,16 @@ import { createApp } from '../server/index.js';
 test('desktop and mobile accounts can exchange messages through the interface',async t => {
   const port = Number(process.env.BROWSER_TEST_PORT ?? 3086);
   const origin = 'http://localhost:'+port;
-  const server = createApp({database:':memory:',origin}).listen(port);
+  const database = 'open_chat_browser_'+randomUUID().replaceAll('-','');
+  const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
+  const setup = await connect({uri,database});
+  const server = (await createApp({database,uri,origin})).listen(port);
   await once(server,'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await setup.drop();
+    await setup.close();
+  });
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',headless:true});
   try {
     const desktop = await browser.newPage({viewport:{width:1440,height:900}});
@@ -39,6 +48,28 @@ test('desktop and mobile accounts can exchange messages through the interface',a
     await mobile.getByRole('textbox',{name:'Message',exact:true}).fill('Hello from mobile');
     await mobile.getByRole('button',{name:'Send message'}).click();
     await desktop.getByRole('article').getByText('Hello from mobile',{exact:true}).waitFor();
+    await composer.fill('**Formatted message** <b>literal</b>');
+    await composer.press('Enter');
+    const formatted = mobile.getByRole('article').filter({hasText:'Formatted message'});
+    await formatted.locator('strong').getByText('Formatted message',{exact:true}).waitFor();
+    assert.equal(await formatted.locator('b').count(),0);
+    await desktop.getByRole('button',{name:'Create poll',exact:true}).click();
+    const pollDialog = desktop.getByRole('dialog',{name:'Create poll'});
+    await pollDialog.getByLabel('Question').fill('Best meeting slot?');
+    await pollDialog.getByLabel('Choices, one per line').fill('Morning\nAfternoon');
+    await pollDialog.getByRole('button',{name:'Send poll'}).click();
+    const mobilePoll = mobile.getByRole('article').filter({hasText:'Best meeting slot?'});
+    await mobilePoll.getByRole('radio',{name:/Morning/}).check();
+    await mobilePoll.getByRole('button',{name:'Vote',exact:true}).click();
+    const desktopPoll = desktop.getByRole('article').filter({hasText:'Best meeting slot?'});
+    await desktopPoll.getByRole('radio',{name:/Morning 1/}).waitFor();
+    await desktop.getByRole('button',{name:'Message options'}).last().click();
+    await desktop.getByRole('button',{name:'Save message',exact:true}).click();
+    await desktop.getByLabel('Personal note').fill('Planning');
+    await desktop.getByRole('button',{name:'Save message',exact:true}).click();
+    await desktop.getByRole('button',{name:'Saved messages',exact:true}).click();
+    await desktop.getByRole('dialog',{name:'Saved messages'}).getByText('Planning',{exact:true}).waitFor();
+    await desktop.getByRole('button',{name:'Close dialog'}).click();
     await mobile.getByRole('button',{name:'Back to conversations'}).click();
     await mobile.getByRole('searchbox',{name:'Search people and chats'}).waitFor();
     for (const width of [320,360,375,390,430,768,1024,1280,1440,1920]) {
