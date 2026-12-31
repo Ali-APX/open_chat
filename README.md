@@ -1,10 +1,10 @@
 # Open Chat
 
-Open Chat is a self-hostable browser messaging application. The Node.js server uses MongoDB for application data and WebSockets for realtime updates. The database must be a replica set or a sharded deployment so related updates can commit in a transaction.
+Open Chat is a self-hostable browser messaging application. The Node.js server uses MongoDB for application data and WebSockets for realtime updates. Standalone MongoDB works with one Open Chat process per database. Replica sets and sharded deployments use native MongoDB transactions.
 
 ## Local development
 
-Requires Node.js 24 and a MongoDB replica set. The optional local Compose configuration binds its development-only database to loopback.
+Requires Node.js 24 or later and MongoDB. With an existing MongoDB server, set the connection URI in an environment variable or in `.env`, then run `npm ci` and `npm start`. The optional local Compose configuration binds its development-only database to loopback.
 
 ```sh
 docker compose -f compose.dev.yaml up -d --wait
@@ -21,7 +21,7 @@ npm test
 npm run test:browser
 ```
 
-The integration and Chromium tests each use a fresh, randomly named MongoDB database on the local replica set. Set `MONGODB_TEST_URI` to run against a different test replica set and `CHROMIUM_PATH` for a custom Chromium executable.
+The integration and Chromium tests each use a fresh, randomly named MongoDB database. Set `MONGODB_TEST_URI` to run against a standalone server or a different replica set and `CHROMIUM_PATH` for a custom Chromium executable.
 
 ## Features
 
@@ -39,9 +39,9 @@ The integration and Chromium tests each use a fresh, randomly named MongoDB data
 
 ## Configuration and deployment
 
-For the standalone MongoDB startup error, follow the [database startup guide](docs/mongo-startup.md). A Docker Compose host can also run the bundled private, authenticated replica set described in that guide.
+For a Node.js host with standalone MongoDB, follow the [standalone deployment guide](docs/mongo-startup.md#standalone-mongodb-on-a-nodejs-host). A Docker Compose host can also run the bundled private, authenticated replica set described in that guide.
 
-Use a managed MongoDB replica set or a monitored, authenticated replica set with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
+Use an authenticated MongoDB server with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
 
 Set secrets through your deployment secret manager or a protected environment file.
 

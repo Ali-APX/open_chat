@@ -3,14 +3,14 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
-import { connect } from '../server/db.js';
+import { databaseFixture } from './database-fixture.js';
 import { createApp } from '../server/index.js';
 
 test('a queued message survives process restart and is delivered once',async t => {
   const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
   const database = 'open_chat_worker_'+randomUUID().replaceAll('-','');
   const origin = 'http://localhost:3000';
-  const db = await connect({uri,database});
+  const db = await databaseFixture({uri,database});
   let app;
   async function start() {
     app = (await createApp({database,uri,origin})).listen(0,'127.0.0.1');
