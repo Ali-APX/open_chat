@@ -96,6 +96,16 @@ test('desktop and mobile accounts can exchange messages through the interface',a
     await desktop.getByRole('button',{name:'Cancel scheduled message',exact:true}).click();
     await desktop.getByText('No scheduled messages',{exact:true}).waitFor();
     await desktop.getByRole('button',{name:'Close dialog'}).click();
+    await desktop.getByRole('button',{name:'Conversation options'}).click();
+    await desktop.getByRole('button',{name:'Mark as unread'}).click();
+    await desktop.getByRole('button',{name:'Unread',exact:true}).click();
+    const marker = desktop.getByRole('img',{name:'Marked unread'});
+    await marker.waitFor();
+    await desktop.reload();
+    await desktop.getByRole('button',{name:'Unread',exact:true}).click();
+    await marker.waitFor();
+    await desktop.getByRole('button',{name:/bob.*Marked unread/i}).click();
+    await desktop.getByText('No unread conversations',{exact:true}).waitFor();
     await mobile.getByRole('button',{name:'Back to conversations'}).click();
     await mobile.getByRole('searchbox',{name:'Search people and chats'}).waitFor();
     for (const width of [320,360,375,390,430,768,1024,1280,1440,1920]) {

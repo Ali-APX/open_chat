@@ -72,6 +72,15 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   assert.equal((await call('/register',{method:'POST',data:{username:'ALICE',password}})).status,409);
   assert.equal((await call('/me',{method:'PATCH',cookie:alice.cookie,data:{theme:'dark'},requestOrigin:'https://example.test'})).status,403);
   const room = (await call('/rooms',{method:'POST',cookie:alice.cookie,data:{type:'direct',peer:bob.id}})).data.id;
+  const preference = '/rooms/'+room+'/preferences';
+  assert.equal((await call(preference,{method:'PATCH',cookie:alice.cookie,data:{marked_unread:true}})).status,200);
+  const unreadRoom = (await call('/rooms',{cookie:alice.cookie})).data.find(entry => entry.id === room);
+  assert.equal(unreadRoom.marked_unread,1);
+  assert.equal(unreadRoom.unread,0);
+  assert.equal((await call('/rooms',{cookie:bob.cookie})).data.find(entry => entry.id === room).marked_unread,0);
+  assert.equal((await call(preference,{method:'PATCH',cookie:eve.cookie,data:{marked_unread:false}})).status,404);
+  assert.equal((await call(preference,{method:'PATCH',cookie:alice.cookie,data:{marked_unread:false}})).status,200);
+  assert.equal((await call('/rooms',{cookie:alice.cookie})).data.find(entry => entry.id === room).marked_unread,0);
   ws = new WebSocket(origin.replace('http','ws')+'/live',{origin,headers:{Cookie:bob.cookie}});
   assert.equal(JSON.parse((await once(ws,'message'))[0]).event,'ready');
   const notified = once(ws,'message');

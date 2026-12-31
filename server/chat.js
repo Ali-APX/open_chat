@@ -86,7 +86,7 @@ export function chat(db,broadcast,files,push) {
         {$count:'total'}
       ],as:'unreadData'}},
       {$project:{_id:0,id:'$room',type:'$details.type',public:'$details.public',description:'$details.description',
-        role:1,seen:1,pinned:1,archived:1,muted:1,draft:1,
+        role:1,seen:1,pinned:1,archived:1,muted:1,draft:1,marked_unread:{$ifNull:['$marked_unread',0]},
         name:{$cond:[{$eq:['$details.type','direct']},
           {$cond:[{$eq:['$peerData.display','']},'$peerData.username','$peerData.display']},'$details.name']},
         peer:'$peerData.username',peer_id:'$peerData.id',sent:'$last.sent',latest:'$last.id',
@@ -408,7 +408,10 @@ export function chat(db,broadcast,files,push) {
     if (action === 'preferences' && method === 'PATCH') {
       const data = await body();
       const updates = {};
-      for (const key of ['pinned','archived','muted','draft']) if (Object.hasOwn(data,key)) {
+      if (Object.hasOwn(data,'marked_unread') && typeof data.marked_unread !== 'boolean') {
+        fail(400,'Invalid unread preference.');
+      }
+      for (const key of ['pinned','archived','muted','draft','marked_unread']) if (Object.hasOwn(data,key)) {
         updates[key] = key === 'draft' ? clean(data.draft,8000) : Number(data[key] === true);
       }
       if (Object.keys(updates).length) await patch('members',{room,user_id:user},{$set:updates});
