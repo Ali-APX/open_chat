@@ -3,16 +3,13 @@ services:
     build: .
     init: true
     restart: unless-stopped
-    env_file: .env
+    env_file: ${OPEN_CHAT_ENV_FILE:-.env}
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: 3000
-      DATABASE_PATH: /app/data/chat.sqlite
     ports:
       - "127.0.0.1:3000:3000"
-    volumes:
-      - data:/app/data
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -20,5 +17,3 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-volumes:
-  data:

@@ -25,59 +25,73 @@ function subscription(data) {
 }
 
 export function notifications(sql,vapid) {
-  const { one,all,run } = sql;
+  const { find,patch,remove,aggregate } = sql;
   const configured = Boolean(vapid?.subject && vapid.publicKey && vapid.privateKey);
   if (configured) webPush.setVapidDetails(vapid.subject,vapid.publicKey,vapid.privateKey);
   const queue = [];
   let active = 0;
   let stopped = false;
-  function drain() {
-    while (active < 4 && queue.length) {
-      const row = queue.shift();
-      if (!one(`SELECT 1 FROM push_subscriptions p JOIN sessions s ON s.token=p.session JOIN users u ON u.id=s.user_id
-         JOIN members m ON m.user_id=u.id WHERE p.session=? AND p.endpoint=? AND s.expires>? AND u.suspended=0 AND m.room=? AND m.muted=0`,
-        row.session,row.endpoint,Date.now(),row.room)) continue;
-      active++;
-      Promise.resolve().then(() => webPush.sendNotification(
+
+  async function deliver(row) {
+    const current = await find('push_subscriptions',{session:row.session,endpoint:row.endpoint});
+    const session = current && await find('sessions',{token:row.session,expires:{$gt:Date.now()}});
+    if (stopped || !session || !await find('users',{id:session.user_id,suspended:0}) ||
+        !await find('members',{room:row.room,user_id:session.user_id,muted:0})) return;
+    try {
+      await webPush.sendNotification(
         {endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth}},
         undefined,
         {vapidDetails:vapid, TTL:120, timeout:5000, urgency:'normal', topic:'open-chat'}
-      )).catch(error => {
-        if (!stopped && [404,410].includes(error.statusCode)) {
-          run('DELETE FROM push_subscriptions WHERE session=? AND endpoint=?',row.session,row.endpoint);
-        }
-      }).finally(() => { active--; drain(); });
+      );
+    } catch (error) {
+      if (!stopped && [404,410].includes(error.statusCode)) {
+        await remove('push_subscriptions',{session:row.session,endpoint:row.endpoint});
+      }
+    }
+  }
+
+  function drain() {
+    while (!stopped && active < 4 && queue.length) {
+      const row = queue.shift();
+      active++;
+      deliver(row).catch(() => {}).finally(() => { active--; drain(); });
     }
   }
 
   return {
     publicKey:configured ? vapid.publicKey : null,
-    get(key) {
-      return { subscribed:Boolean(one('SELECT 1 FROM push_subscriptions WHERE session=?',key)) };
+    async get(key) {
+      return { subscribed:Boolean(await find('push_subscriptions',{session:key})) };
     },
-    save(key,data) {
+    async save(key,data) {
       if (!configured) fail(503,'Push notifications are unavailable.');
       const item = subscription(data);
       try {
-        run(`INSERT INTO push_subscriptions(session,endpoint,p256dh,auth) VALUES (?,?,?,?)
-          ON CONFLICT(session) DO UPDATE SET endpoint=excluded.endpoint,p256dh=excluded.p256dh,auth=excluded.auth`,key,item.endpoint,item.p256dh,item.auth);
+        await patch('push_subscriptions',{session:key},{$set:item},{upsert:true});
       } catch (error) {
-        if (error.errcode === 2067) fail(409,'This browser is already subscribed under another session.');
+        if (error.code === 11000) fail(409,'This browser is already subscribed under another session.');
         throw error;
       }
-      return { subscribed:true };
+      return {subscribed:true};
     },
-    remove(key) {
-      run('DELETE FROM push_subscriptions WHERE session=?',key);
-      return { subscribed:false };
+    async remove(key) {
+      await remove('push_subscriptions',{session:key});
+      return {subscribed:false};
     },
-    enqueue(room,sender) {
-      if (!configured || queue.length >= 100) return;
-      const recipients = all(`SELECT p.*,m.room FROM members m JOIN sessions s ON s.user_id=m.user_id
-        JOIN push_subscriptions p ON p.session=s.token JOIN users u ON u.id=m.user_id
-        WHERE m.room=? AND m.user_id<>? AND m.muted=0 AND u.suspended=0 AND s.expires>? LIMIT ?`,
-      room,sender,Date.now(),100-queue.length);
-      queue.push(...recipients);
+    async enqueue(room,sender) {
+      if (!configured || stopped || queue.length >= 100) return;
+      const recipients = await aggregate('members',[
+        {$match:{room,user_id:{$ne:sender},muted:0}},
+        {$lookup:{from:'sessions',localField:'user_id',foreignField:'user_id',as:'sessions'}},
+        {$unwind:'$sessions'},
+        {$match:{'sessions.expires':{$gt:Date.now()}}},
+        {$lookup:{from:'push_subscriptions',localField:'sessions.token',foreignField:'session',as:'push'}},
+        {$unwind:'$push'},
+        {$limit:100},
+        {$project:{_id:0,room:1,session:'$push.session',endpoint:'$push.endpoint',p256dh:'$push.p256dh',auth:'$push.auth'}}
+      ]);
+      if (stopped) return;
+      queue.push(...recipients.slice(0,100-queue.length));
       drain();
     },
     stop() {

@@ -6,9 +6,9 @@ RUN --mount=type=secret,id=proxy_ca \
     npm ci --omit=dev
 COPY --chown=node:node server ./server
 COPY --chown=node:node public ./public
-RUN mkdir data && chown node:node data
+COPY --chown=node:node tools ./tools
+RUN mkdir /app/operator && chown node:node /app/operator
 USER node
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 DATABASE_PATH=/app/data/chat.sqlite
-VOLUME /app/data
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
 EXPOSE 3000
 CMD ["node", "server/start.js"]

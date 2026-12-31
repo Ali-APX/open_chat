@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { connect } from '../server/db.js';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -7,9 +9,16 @@ import { createApp } from '../server/index.js';
 test('desktop and mobile accounts can exchange messages through the interface',async t => {
   const port = Number(process.env.BROWSER_TEST_PORT ?? 3086);
   const origin = 'http://localhost:'+port;
-  const server = createApp({database:':memory:',origin}).listen(port);
+  const database = 'open_chat_browser_'+randomUUID().replaceAll('-','');
+  const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
+  const setup = await connect({uri,database});
+  const server = (await createApp({database,uri,origin})).listen(port);
   await once(server,'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await setup.drop();
+    await setup.close();
+  });
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',headless:true});
   try {
     const desktop = await browser.newPage({viewport:{width:1440,height:900}});

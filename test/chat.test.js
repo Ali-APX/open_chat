@@ -4,12 +4,9 @@ import { createServer } from 'node:net';
 import { test } from 'node:test';
 import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { generateVAPIDKeys } from 'web-push';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { adminMfa, storeAdminEnrollment } from '../server/admin-mfa.js';
 import { URI } from 'otpauth';
-import { connect, statements } from '../server/db.js';
+import { connect } from '../server/db.js';
 import { hashPassword } from '../server/security.js';
 import { WebSocket } from 'ws';
 import { createApp } from '../server/index.js';
@@ -25,22 +22,22 @@ async function availablePort() {
 test('accounts, authorization, realtime messaging, room discovery and session revocation',async t => {
   const port = await availablePort();
   const origin = 'http://127.0.0.1:'+port;
-  const directory = await mkdtemp(join(tmpdir(),'open-chat-test-'));
-  const database = join(directory,'chat.sqlite');
-  const setup = connect(database);
+  const database = 'open_chat_test_'+randomUUID().replaceAll('-','');
+  const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
+  const setup = await connect({uri,database});
   const adminPassword = 'test administrator only 719';
   const adminMfaKey = randomBytes(32).toString('base64');
   const enrollment = adminMfa(adminMfaKey).enroll('operator');
-  setup.prepare('INSERT INTO admins(username,password) VALUES (?,?)').run('operator',await hashPassword(adminPassword));
-  storeAdminEnrollment(statements(setup),'operator',enrollment);
-  setup.close();
-  const vapid = { ...generateVAPIDKeys(),subject:'mailto:test@example.test' };
-  const server = createApp({ database,origin,attachmentKey:randomBytes(32).toString('base64'),adminMfaKey,vapid }).listen(port,'127.0.0.1');
+  await setup.add('admins',{username:'operator',password:await hashPassword(adminPassword)});
+  await storeAdminEnrollment(setup,'operator',enrollment);
+  const vapid = {...generateVAPIDKeys(),subject:'mailto:test@example.test'};
+  const server = (await createApp({database,uri,origin,attachmentKey:randomBytes(32).toString('base64'),adminMfaKey,vapid})).listen(port,'127.0.0.1');
   let ws;
   t.after(async () => {
     ws?.terminate();
     await new Promise(resolve => server.close(resolve));
-    await rm(directory,{recursive:true,force:true});
+    await setup.drop();
+    await setup.close();
   });
   await once(server,'listening');
 
@@ -170,10 +167,7 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   assert.equal(changed.status,200);
   assert.equal((await call('/me',{cookie:otherLogin.cookie})).status,401);
   assert.equal((await call('/me',{cookie:recoveredLogin.cookie})).status,200);
-  const checkSubscriptions = connect(database);
-  try { assert.equal(checkSubscriptions.prepare('SELECT count(*) AS total FROM push_subscriptions').get().total,0); }
-  finally { checkSubscriptions.close(); }
-
+  assert.equal(await setup.count('push_subscriptions',{}),0);
 
   const credentials = {username:'operator',password:adminPassword};
   const signin = data => call('/admin/login',{method:'POST',data:{...credentials,...data}});
