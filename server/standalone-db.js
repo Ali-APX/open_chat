@@ -1,9 +1,37 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ObjectId } from 'mongodb';
 
 const durable = {writeConcern:{w:1,j:true}};
 const gateId = 'application';
+const leaseMs = 20_000;
+const expiry = {$add:['$$NOW',leaseMs]};
+const activeLease = {$expr:{$gt:['$leaseUntil','$$NOW']}};
+
+async function acquire(locks,gate) {
+  const started = Date.now();
+  do {
+    // Older versions did not write an expiry. Give an idle legacy owner a grace period.
+    await locks.updateOne({_id:gateId,batch:null,leaseUntil:{$exists:false}},[{$set:{leaseUntil:expiry}}],durable);
+    try {
+      const claim = [{$set:{owner:gate.owner,batch:null,leaseUntil:expiry}}];
+      const result = await locks.updateOne({
+        _id:gateId,batch:null,$expr:{$lte:['$leaseUntil','$$NOW']}
+      },claim,durable);
+      if (!result.matchedCount) await locks.updateOne(gate,claim,{...durable,upsert:true});
+      return;
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      const lock = await locks.findOne({_id:gateId});
+      if (lock?.batch != null) {
+        throw new Error('Standalone database is already locked by an unfinished write. Stop all Open Chat instances before running npm run recover:standalone.');
+      }
+      await delay(500);
+    }
+  } while (Date.now()-started < leaseMs+2000);
+  throw new Error('Standalone database is already locked by an active instance. Stop the previous Open Chat instance before deploying.');
+}
 
 async function undo(db,batch) {
   const entries = db.collection('_undo_entries');
@@ -29,15 +57,9 @@ export async function standalone(db,client) {
   const entries = db.collection('_undo_entries');
   const owner = randomUUID();
   const gate = {_id:gateId,owner};
-  try {
-    await locks.insertOne({...gate,batch:null},durable);
-  } catch (error) {
-    if (error.code === 11000) throw new Error('Standalone database is already locked. Stop all Open Chat instances before running npm run recover:standalone.');
-    throw error;
-  }
+  await acquire(locks,gate);
   try {
     await entries.createIndex({batch:1,sequence:-1});
-    await entries.deleteMany({},durable);
   } catch (error) {
     await locks.deleteOne(gate,durable);
     throw error;
@@ -47,11 +69,22 @@ export async function standalone(db,client) {
   let tail = Promise.resolve();
   let stopped = false;
   let uncertain = false;
+  let leaseLost = false;
+  let renewal;
+  const timer = setInterval(() => {
+    if (renewal || stopped || leaseLost) return;
+    renewal = locks.updateOne({...gate,...activeLease},[{$set:{leaseUntil:expiry}}],durable)
+      .then(result => { if (!result.matchedCount) leaseLost = true; })
+      .catch(() => { /* An active batch stays protected even if renewal fails. */ })
+      .finally(() => { renewal = null; });
+  },5000);
+  timer.unref();
 
   function serialize(operation) {
     if (context.getStore()) return operation();
     if (stopped) return Promise.reject(new Error('Standalone database is closing.'));
     const task = tail.then(() => {
+      if (leaseLost) throw new Error('Standalone database lease was lost. Restart this instance.');
       if (uncertain) throw new Error('Standalone database needs offline recovery.');
       return operation();
     });
@@ -59,9 +92,9 @@ export async function standalone(db,client) {
     return task;
   }
 
-  async function setBatch(batch) {
-    const result = await locks.updateOne(gate,{$set:{batch}},durable);
-    if (!result.matchedCount) throw new Error('Standalone lock was lost.');
+  async function clearBatch(batch) {
+    const result = await locks.updateOne({...gate,batch},{$set:{batch:null}},durable);
+    if (!result.matchedCount) throw new Error('Standalone lock was lost while completing a write.');
   }
 
   function transaction(operation) {
@@ -70,19 +103,24 @@ export async function standalone(db,client) {
       const batch = randomUUID();
       let result;
       uncertain = true;
-      await setBatch(batch);
+      const resultOfClaim = await locks.updateOne({...gate,batch:null,...activeLease},{$set:{batch}},durable);
+      if (!resultOfClaim.matchedCount) {
+        uncertain = false;
+        leaseLost = true;
+        throw new Error('Standalone database lease was lost before the write began.');
+      }
       try {
         result = await context.run({batch,sequence:0},operation);
       } catch (error) {
         await undo(db,batch);
-        await setBatch(null);
+        await clearBatch(batch);
         uncertain = false;
         await entries.deleteMany({batch},durable).catch(() => {});
         throw error;
       }
       // A failure here can mean the commit persisted but its acknowledgement was lost.
       // Keep the lock and let offline recovery consult the durable marker.
-      await setBatch(null);
+      await clearBatch(batch);
       uncertain = false;
       await entries.deleteMany({batch},durable).catch(() => {});
       return result;
@@ -142,7 +180,9 @@ export async function standalone(db,client) {
     },
     async close() {
       stopped = true;
+      clearInterval(timer);
       await tail;
+      await renewal;
       try {
         if (!uncertain) await locks.deleteOne(gate,durable);
       } finally { await client.close(); }

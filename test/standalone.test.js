@@ -23,7 +23,7 @@ test('standalone rollback, exclusive ownership, and offline crash recovery',asyn
     return;
   }
   db = await connect({uri,database});
-  await assert.rejects(connect({uri,database}),/already locked/);
+
   await db.add('records',{_id:'existing',value:'before'});
   await assert.rejects(db.transaction(async () => {
     await db.patch('records',{_id:'existing'},{$set:{value:'after'}});
@@ -42,7 +42,19 @@ test('standalone rollback, exclusive ownership, and offline crash recovery',asyn
     batch:'interrupted',sequence:0,collection:'records',document:'existing',before:{_id:'existing',value:'before'}
   });
   await raw.collection('records').updateOne({_id:'existing'},{$set:{value:'interrupted'}});
+  await raw.collection('_standalone_lock').updateOne({_id:'application'},{$set:{leaseUntil:new Date(0)}});
+  await assert.rejects(connect({uri,database}),/unfinished write/);
   await recoverStandalone(raw);
   db = await connect({uri,database});
   assert.deepEqual(await db.find('records',{_id:'existing'}),{value:'before'});
+
+  // Simulate an idle owner losing its lease before a second process starts.
+  const previous = db;
+  try {
+    await raw.collection('_standalone_lock').updateOne({_id:'application'},{$set:{leaseUntil:new Date(0)}});
+    db = await connect({uri,database});
+    await assert.rejects(previous.add('records',{_id:'stale-writer'}),/lease was lost/);
+    await db.add('records',{_id:'new-owner'});
+    assert.equal(await db.find('records',{_id:'stale-writer'}),null);
+  } finally { await previous.close(); }
 });
