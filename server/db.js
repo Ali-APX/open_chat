@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoClient } from 'mongodb';
+import { standalone } from './standalone-db.js';
 
 const indexes = {
   users: [[{id:1},true],[{username:1},true]],
@@ -27,7 +28,7 @@ const indexes = {
 };
 
 export async function connect({ uri = process.env.MONGODB_URI, database = process.env.MONGODB_DATABASE ?? 'open_chat' } = {}) {
-  if (!uri) throw new Error('Set MONGODB_URI to a MongoDB replica set connection string.');
+  if (!uri) throw new Error('Set MONGODB_URI to a MongoDB connection string.');
   const client = new MongoClient(uri,{serverSelectionTimeoutMS:5000,promoteBuffers:true});
   await client.connect();
   const db = client.db(database);
@@ -36,12 +37,10 @@ export async function connect({ uri = process.env.MONGODB_URI, database = proces
     if (topology.isreplicaset && !topology.setName) {
       throw new Error('MongoDB replica set is not initialized. Run rs.initiate() on the MongoDB host, wait for a primary, then restart Open Chat.');
     }
-    if (!topology.setName && topology.msg !== 'isdbgrid') {
-      throw new Error('MONGODB_URI points to a standalone MongoDB server. Open Chat requires transactions. Configure that server as a replica set or use an existing replica set or sharded cluster. See docs/mongo-startup.md.');
-    }
     for (const [name,definitions] of Object.entries(indexes)) {
       await db.collection(name).createIndexes(definitions.map(([key,unique,sparse,expireAfterSeconds]) => ({key,unique:Boolean(unique),sparse:Boolean(sparse),...(expireAfterSeconds === undefined ? {} : {expireAfterSeconds})})));
     }
+    if (!topology.setName && topology.msg !== 'isdbgrid') return await standalone(db,client);
   } catch (error) {
     await client.close();
     throw error;

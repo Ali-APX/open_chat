@@ -10,7 +10,8 @@
     "start": "node --env-file-if-exists=.env server/start.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
     "build": "node --check server/start.js && find server public tools -name \"*.js\" -exec node --check {} +",
-    "test:browser": "node --test checks/browser.test.js"
+    "test:browser": "node --test checks/browser.test.js",
+    "recover:standalone": "node --env-file-if-exists=.env tools/recover-standalone.js"
   },
   "dependencies": {
     "mongodb": "8.0.0",

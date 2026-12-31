@@ -6,7 +6,7 @@ import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { generateVAPIDKeys } from 'web-push';
 import { adminMfa, storeAdminEnrollment } from '../server/admin-mfa.js';
 import { URI } from 'otpauth';
-import { connect } from '../server/db.js';
+import { databaseFixture } from './database-fixture.js';
 import { hashPassword } from '../server/security.js';
 import { WebSocket } from 'ws';
 import { createApp } from '../server/index.js';
@@ -24,7 +24,7 @@ test('accounts, authorization, realtime messaging, room discovery and session re
   const origin = 'http://127.0.0.1:'+port;
   const database = 'open_chat_test_'+randomUUID().replaceAll('-','');
   const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
-  const setup = await connect({uri,database});
+  const setup = await databaseFixture({uri,database});
   const adminPassword = 'test administrator only 719';
   const adminMfaKey = randomBytes(32).toString('base64');
   const enrollment = adminMfa(adminMfaKey).enroll('operator');

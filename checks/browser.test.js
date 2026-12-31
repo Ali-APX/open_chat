@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { connect } from '../server/db.js';
+import { databaseFixture } from '../test/database-fixture.js';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
@@ -11,7 +11,7 @@ test('desktop and mobile accounts can exchange messages through the interface',a
   const origin = 'http://localhost:'+port;
   const database = 'open_chat_browser_'+randomUUID().replaceAll('-','');
   const uri = process.env.MONGODB_TEST_URI ?? 'mongodb://127.0.0.1:27017/?replicaSet=openchat';
-  const setup = await connect({uri,database});
+  const setup = await databaseFixture({uri,database});
   let server;
   t.after(async () => {
     try {
