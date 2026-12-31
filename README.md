@@ -39,7 +39,7 @@ The integration and Chromium tests each use a fresh, randomly named MongoDB data
 
 ## Configuration and deployment
 
-For the standalone MongoDB startup error, follow the [database startup guide](docs/mongo-startup.md).
+For the standalone MongoDB startup error, follow the [database startup guide](docs/mongo-startup.md). A Docker Compose host can also run the bundled private, authenticated replica set described in that guide.
 
 Use a managed MongoDB replica set or a monitored, authenticated replica set with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
 

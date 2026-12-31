@@ -1,0 +1,47 @@
+services:
+  app:
+    environment:
+      MONGODB_URI: "mongodb://openchat:${OPEN_CHAT_MONGO_PASSWORD:?Set OPEN_CHAT_MONGO_PASSWORD}@mongo:27017/open_chat?replicaSet=openchat&authSource=open_chat"
+      MONGODB_DATABASE: open_chat
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/opt/open-chat/mongo-entrypoint.sh"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${OPEN_CHAT_MONGO_ADMIN:?Set OPEN_CHAT_MONGO_ADMIN}
+      MONGO_INITDB_ROOT_PASSWORD: ${OPEN_CHAT_MONGO_ADMIN_PASSWORD:?Set OPEN_CHAT_MONGO_ADMIN_PASSWORD}
+    secrets:
+      - mongo_keyfile
+    volumes:
+      - mongo-private-data:/data/db
+      - ./deploy/mongo-entrypoint.sh:/opt/open-chat/mongo-entrypoint.sh:ro
+  mongo-init:
+    image: mongo:8.0
+    depends_on:
+      mongo:
+        condition: service_started
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${OPEN_CHAT_MONGO_ADMIN:?Set OPEN_CHAT_MONGO_ADMIN}
+      MONGO_INITDB_ROOT_PASSWORD: ${OPEN_CHAT_MONGO_ADMIN_PASSWORD:?Set OPEN_CHAT_MONGO_ADMIN_PASSWORD}
+      OPEN_CHAT_MONGO_PASSWORD: ${OPEN_CHAT_MONGO_PASSWORD:?Set OPEN_CHAT_MONGO_PASSWORD}
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        for attempt in {1..40}; do
+          if mongosh 'mongodb://mongo:27017/?directConnection=true&serverSelectionTimeoutMS=2000' --quiet --file /opt/open-chat/mongo-init.js; then
+            exit 0
+          fi
+          sleep 2
+        done
+        exit 1
+    volumes:
+      - ./deploy/mongo-init.js:/opt/open-chat/mongo-init.js:ro
+secrets:
+  mongo_keyfile:
+    file: ${OPEN_CHAT_MONGO_KEYFILE:-./mongo-keyfile}
+volumes:
+  mongo-private-data:
