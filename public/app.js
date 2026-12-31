@@ -1,0 +1,698 @@
+import { api,node } from './http.js';
+import { icon } from './icons.js';
+
+const $ = id => document.getElementById(id);
+const state = { me:null, rooms:[], selected:null, messages:[], before:null, read:null, filter:'all', mode:'login', composing:null };
+const emoji = ['👍','❤️','😂','🎉','👀','🙌'];
+const dateFormat = new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
+const timeFormat = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
+const initials = name => [...name.trim()].slice(0,2).join('');
+let socket, retry, syncTimer, toastTimer, typingTimer, typingUntil = 0, lastTyping = 0, draftTimer, draftPending, threadSeq = 0;
+let retryDelay = 700;
+for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = icon(el.dataset.icon,el.classList.contains('art-logo') ? 96 : 20);
+
+function notify(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; },4000);
+}
+function report(error) { notify(error.message); }
+function asyncAction(fn) {
+  return event => Promise.resolve(fn(event)).catch(report);
+}
+function button(label,fn,style='option',symbol) {
+  const b = node('button',style);
+  b.type = 'button';
+  if (symbol) {
+    const glyph = node('span');
+    glyph.innerHTML = icon(symbol,17);
+    b.append(glyph);
+  }
+  b.append(document.createTextNode(label));
+  b.addEventListener('click',asyncAction(fn));
+  return b;
+}
+function current() { return state.rooms.find(r => r.id === state.selected); }
+function closeDialog() { $('dialog').close(); }
+function dialog(title,...children) {
+  $('dialog-title').textContent = title;
+  $('dialog-body').replaceChildren(...children);
+  if (!$('dialog').open) $('dialog').showModal();
+}
+function setMode(mode) {
+  state.mode = mode;
+  const register = mode === 'register';
+  const recovery = mode === 'recover';
+  const label = recovery ? 'Reset password' : register ? 'Create account' : 'Sign in';
+  $('auth-title').textContent = label;
+  $('auth-action').textContent = label;
+  $('auth-prompt').textContent = register || recovery ? 'Already have an account?' : 'New to Open Chat?';
+  $('auth-toggle').textContent = register || recovery ? 'Sign in' : 'Create an account';
+  const password = $('auth-form').elements.password;
+  $('code-label').hidden = !recovery;
+  $('auth-form').elements.code.disabled = !recovery;
+  $('auth-form').elements.code.required = recovery;
+  $('recover').hidden = mode !== 'login';
+  password.autocomplete = register || recovery ? 'new-password' : 'current-password';
+  password.minLength = register || recovery ? 12 : 0;
+  password.placeholder = register || recovery ? 'At least 12 characters' : 'Your password';
+  $('auth-error').hidden = true;
+}
+function showAuth() {
+  state.me = null;
+  clearTimeout(retry);
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  setMode('login');
+  socket?.close();
+  $('auth').hidden = false;
+  $('workspace').hidden = true;
+}
+function displayAccount() {
+  const { display,username,theme } = state.me;
+  $('account-name').textContent = display || username;
+  $('account-handle').textContent = '@' + username;
+  $('account-avatar').textContent = initials(display || username);
+  document.documentElement.dataset.theme = theme;
+}
+async function showWorkspace(me) {
+  state.me = me;
+  $('auth').hidden = true;
+  $('workspace').hidden = false;
+  displayAccount();
+  await refreshRooms();
+  connect();
+}
+$('auth-toggle').onclick = () => setMode(state.mode === 'login' ? 'register' : 'login');
+$('recover').onclick = () => setMode('recover');
+$('auth-form').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.target;
+  const submit = form.querySelector('button[type=submit]');
+  submit.disabled = true;
+  $('auth-error').hidden = true;
+  try {
+    const result = await api('/'+state.mode,'POST',Object.fromEntries(new FormData(form)));
+    form.reset();
+    await showWorkspace(result);
+  } catch (error) {
+    $('auth-error').textContent = error.message;
+    $('auth-error').hidden = false;
+  } finally { submit.disabled = false; }
+};
+
+function renderRooms() {
+  const list = $('room-list');
+  const rooms = state.rooms.filter(r => state.filter === 'archived' ? r.archived :
+    !r.archived && (state.filter === 'all' || r.type === state.filter));
+  list.replaceChildren();
+  if (!rooms.length) list.append(node('p','list-empty',state.filter === 'archived' ? 'No archived conversations' : 'No conversations yet'));
+  for (const room of rooms) {
+    const row = listRow(room.name,room.draft ? 'Draft: ' + room.draft : room.preview || (room.peer ? '@'+room.peer : room.type),() => openRoom(room.id));
+    if (room.id === state.selected) {
+      row.classList.add('active');
+      row.setAttribute('aria-current','true');
+    }
+    const meta = node('span','room-meta');
+    if (room.sent) meta.append(node('small','',timeFormat.format(room.sent)));
+    if (room.unread) meta.append(node('span','badge',room.unread > 99 ? '99+' : room.unread));
+    row.append(meta);
+    list.append(row);
+  }
+}
+function listRow(name,detail,action) {
+  const row = button('',action,'room-item');
+  const subtitle = node('span','person');
+  subtitle.append(node('strong','',name),node('small','',detail));
+  row.append(node('span','avatar',initials(name)),subtitle);
+  return row;
+}
+async function refreshRooms({ alerts = false } = {}) {
+  const previous = new Map(state.rooms.map(room => [room.id,room]));
+  state.rooms = await api('/rooms');
+  if (alerts) {
+    const incoming = state.rooms.find(room => room.unread > 0 && !room.muted && !room.archived && room.id !== state.selected && room.latest !== previous.get(room.id)?.latest);
+    if (incoming) notify('New message in ' + incoming.name);
+  }
+  if (!$('search').value.trim()) renderRooms();
+  if (current()) threadHeader();
+}
+function threadHeader() {
+  const room = current();
+  $('thread-avatar').textContent = initials(room.name);
+  $('thread-name').textContent = room.name;
+  $('thread-status').textContent = Date.now() < typingUntil ? 'Typing…' :
+    room.peer ? '@'+room.peer : (room.public ? 'Public ' : 'Private ') + room.type;
+  $('attach').hidden = !state.me.attachments;
+  $('composer').hidden = room.type === 'channel' && room.role === 'member';
+}
+async function openRoom(id) {
+  if (state.selected !== id) {
+    flushDraft();
+    threadSeq++;
+    state.selected = id;
+    state.messages = [];
+    state.before = null;
+    $('history').replaceChildren();
+    $('thread-search').value = '';
+    $('thread-search-wrap').hidden = true;
+    cancelCompose();
+    selectFile(null);
+    typingUntil = 0;
+    $('message').value = current()?.draft ?? '';
+  }
+  if (!current()) {
+    await refreshRooms();
+    if (!current()) throw new Error('Conversation unavailable.');
+  }
+  $('search').value = '';
+  $('blank').hidden = true;
+  $('thread').hidden = false;
+  $('workspace').classList.add('in-chat');
+  closeDialog();
+  renderRooms();
+  threadHeader();
+  await refreshThread({ bottom:true });
+}
+function back() {
+  flushDraft();
+  threadSeq++;
+  state.selected = null;
+  $('workspace').classList.remove('in-chat');
+  $('blank').hidden = false;
+  $('thread').hidden = true;
+  renderRooms();
+}
+function messageRow(message) {
+  const mine = message.sender === state.me.id;
+  const row = node('div',mine ? 'message-row mine' : 'message-row');
+  const bubble = node('article','bubble');
+  if (!mine && current()?.type !== 'direct') bubble.append(node('p','sender',message.display || message.username));
+  if (message.reply) bubble.append(node('p','quote',message.quote ?? 'Message unavailable'));
+  if (message.body) bubble.append(node('p','message-body',message.body));
+  if (message.attachment) {
+    const link = node('a','attachment',message.attachment);
+    link.href = '/api/rooms/'+message.room+'/files/'+message.id;
+    link.download = message.attachment;
+    bubble.append(link);
+  }
+  const delivered = mine && state.read !== null && message.id <= state.read;
+  bubble.append(node('div','message-meta', [message.edited ? 'Edited' : '',timeFormat.format(message.sent),delivered ? 'Read' : ''].filter(Boolean).join(' · ')));
+  if (message.reactions?.length) {
+    const reactions = node('div','reactions');
+    for (const r of message.reactions) reactions.append(button(r.emoji+' '+r.count,() => react(message,r.emoji),r.mine ? 'chip mine' : 'chip'));
+    bubble.append(reactions);
+  }
+  const opts = button('',() => messageOptions(message),'icon-button message-options','more');
+  opts.setAttribute('aria-label','Message options');
+  row.append(...(mine ? [opts,bubble] : [bubble,opts]));
+  row.oncontextmenu = event => { event.preventDefault(); messageOptions(message); };
+  return row;
+}
+function renderHistory({bottom = false, prepend = false} = {}) {
+  const history = $('history');
+  const oldHeight = history.scrollHeight, oldTop = history.scrollTop;
+  const atBottom = oldHeight - oldTop - history.clientHeight < 90;
+  const content = document.createDocumentFragment();
+  if (state.before) content.append(button('Load earlier messages',() => refreshThread({ prepend:true }),'secondary'));
+  if (!state.messages.length) content.append(node('p','history-empty',$('thread-search').value ? 'No matching messages' : 'No messages yet'));
+  let lastDate;
+  for (const message of state.messages) {
+    const date = dateFormat.format(message.sent);
+    if (date !== lastDate) content.append(node('p','date',date));
+    lastDate = date;
+    content.append(messageRow(message));
+  }
+  history.replaceChildren(content);
+  if (prepend) history.scrollTop = oldTop + history.scrollHeight - oldHeight;
+  else if (bottom || atBottom) history.scrollTop = history.scrollHeight;
+  else history.scrollTop = oldTop;
+}
+async function refreshThread({bottom = false, prepend = false} = {}) {
+  const room = state.selected;
+  if (!room) return;
+  const seq = ++threadSeq;
+  const params = new URLSearchParams();
+  if (prepend && state.before) params.set('before',state.before);
+  const query = $('thread-search').value.trim();
+  if (query) params.set('q',query);
+  const page = await api('/rooms/'+room+'/messages?'+params);
+  if (seq !== threadSeq || room !== state.selected) return;
+  state.before = page.before;
+  state.read = page.read;
+  state.messages = prepend ? [...page.messages,...state.messages] : page.messages;
+  renderHistory({bottom,prepend});
+  const latest = state.messages.at(-1)?.id;
+  if (latest && !query && !prepend && latest > (current()?.seen ?? 0) && document.visibilityState === 'visible') {
+    await api('/rooms/'+room+'/read','POST',{ id:latest });
+    if (current()?.id === room) current().seen = latest;
+  }
+}
+function connect() {
+  if (!state.me) return;
+  const url = new URL('/live',location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket = new WebSocket(url);
+  socket.addEventListener('message',event => {
+    const packet = JSON.parse(event.data);
+    if (packet.event === 'typing') {
+      if (packet.user === state.me?.id || packet.room !== state.selected) return;
+      clearTimeout(typingTimer);
+      typingUntil = Date.now()+3100;
+      threadHeader();
+      typingTimer = setTimeout(() => { if (current()) threadHeader(); },3150);
+      return;
+    }
+    retryDelay = 700;
+    scheduleSync();
+  });
+  socket.addEventListener('close',async event => {
+    if (!state.me) return;
+    if (event.code === 1008) {
+      try { await api('/me'); }
+      catch (error) { if (error.status === 401) { showAuth(); return; } }
+    }
+    retry = setTimeout(connect,retryDelay);
+    retryDelay = Math.min(retryDelay*2,15_000);
+  });
+}
+function scheduleSync() {
+  if (syncTimer) return;
+  syncTimer = setTimeout(async () => {
+    syncTimer = null;
+    try {
+      await refreshRooms({alerts:true});
+      if (state.selected) await refreshThread();
+    } catch (error) { if (error.status === 401) showAuth(); else report(error); }
+  },150);
+}
+document.addEventListener('visibilitychange',() => {
+  if (state.me && document.visibilityState === 'visible') scheduleSync();
+});
+
+function cancelCompose(restore = false) {
+  if (restore && state.composing?.type === 'edit') $('message').value = state.composing.original;
+  state.composing = null;
+  $('compose-context').hidden = true;
+}
+function beginCompose(type,message) {
+  state.composing = { type,id:message.id,original:$('message').value };
+  $('compose-context').firstElementChild.textContent = (type === 'reply' ? 'Replying to ' : 'Editing message by ') + (message.display || message.username);
+  $('compose-context').hidden = false;
+  if (type === 'edit') $('message').value = message.body;
+  closeDialog();
+  $('message').focus();
+}
+function flushDraft() {
+  clearTimeout(draftTimer);
+  if (!draftPending) return;
+  const pending = draftPending;
+  draftPending = null;
+  api('/rooms/'+pending.room+'/preferences','PATCH',{ draft:pending.value }).catch(report);
+}
+$('message').oninput = () => {
+  const room = current();
+  if (!room) return;
+  if (state.composing?.type !== 'edit') {
+    room.draft = $('message').value;
+    draftPending = { room:room.id,value:room.draft };
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(flushDraft,420);
+  }
+  if ($('message').value && Date.now()-lastTyping > 2600) {
+    lastTyping = Date.now();
+    api('/rooms/'+room.id+'/typing','POST',{}).catch(() => {});
+  }
+};
+let selectedFile = null;
+function selectFile(file) {
+  if (file && (file.size > 2*1024*1024 || !/\.(png|jpe?g|pdf)$/i.test(file.name))) {
+    notify('Choose a PNG, JPEG, or PDF file up to 2 MiB.');
+    $('file').value = '';
+    return;
+  }
+  selectedFile = file;
+  $('file-context').hidden = !file;
+  $('file-context').firstElementChild.textContent = file?.name ?? '';
+  if (!file) $('file').value = '';
+}
+function fileData(file) {
+  return new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = () => reject(new Error('Could not read the file.'));
+    reader.readAsDataURL(file);
+  });
+}
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => selectFile($('file').files[0] ?? null);
+$('remove-file').onclick = () => selectFile(null);
+$('thread').ondragover = event => {
+  if (state.me?.attachments && !$('composer').hidden && event.dataTransfer.types.includes('Files')) event.preventDefault();
+};
+$('thread').ondrop = event => {
+  if (state.me?.attachments && !$('composer').hidden && event.dataTransfer.files.length) {
+    event.preventDefault();
+    selectFile(event.dataTransfer.files[0]);
+  }
+};
+let pendingMessage;
+$('send-form').onsubmit = async event => {
+  event.preventDefault();
+  const room = current();
+  const input = $('message');
+  const value = input.value.trim();
+  const file = state.composing?.type === 'edit' ? null : selectedFile;
+  if (!room || (!value && !file)) return;
+  const submit = event.target.querySelector('button[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  const context = state.composing;
+  try {
+    if (context?.type === 'edit') await api('/rooms/'+room.id+'/messages/'+context.id,'PATCH',{ body:value });
+    else {
+      const reply = context?.type === 'reply' ? context.id : null;
+      if (pendingMessage?.room !== room.id || pendingMessage.value !== value || pendingMessage.reply !== reply || pendingMessage.file !== file) {
+        pendingMessage = { room:room.id,value,reply,file,nonce:crypto.randomUUID() };
+      }
+      const attachment = file ? { name:file.name,data:await fileData(file) } : null;
+      await api('/rooms/'+room.id+'/messages','POST',{ body:value,nonce:pendingMessage.nonce,reply,file:attachment });
+      pendingMessage = null;
+    }
+    if (current()?.id === room.id) {
+      if (file && selectedFile === file) selectFile(null);
+      if (input.value.trim() === value) {
+        input.value = context?.type === 'edit' ? context.original : '';
+        input.dispatchEvent(new Event('input'));
+        flushDraft();
+      }
+      cancelCompose();
+      await refreshThread({bottom:true});
+    }
+    await refreshRooms();
+  } catch (error) { report(error); }
+  finally { submit.disabled = false; }
+};
+$('message').onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer:coarse)').matches) {
+    event.preventDefault();
+    $('send-form').requestSubmit();
+  }
+};
+$('cancel-compose').onclick = () => cancelCompose(true);
+async function react(message,value) {
+  await api('/rooms/'+message.room+'/messages/'+message.id+'/reaction','POST',{ emoji:value });
+  closeDialog();
+  await refreshThread();
+}
+function messageOptions(message) {
+  const actions = [
+    button('Reply',() => beginCompose('reply',message)),
+    button('Copy text',async () => { await navigator.clipboard.writeText(message.body); closeDialog(); notify('Copied to clipboard'); })
+  ];
+  if (message.sender === state.me.id) actions.push(button('Edit',() => beginCompose('edit',message)));
+  if (message.sender === state.me.id || current()?.role === 'owner') actions.push(button('Delete',() => {
+    dialog('Delete this message?',button('Delete for everyone',async () => {
+      await api('/rooms/'+message.room+'/messages/'+message.id,'DELETE');
+      closeDialog();
+      await refreshThread();
+    },'option danger'),button('Cancel',closeDialog));
+  },'option danger'));
+  const reacts = node('div','chip-row');
+  for (const value of emoji) reacts.append(button(value,() => react(message,value),'chip'));
+  dialog('Message actions',...actions,reacts);
+}
+$('emoji').onclick = () => {
+  const choices = node('div','chip-row');
+  for (const value of [...emoji,'🙂','👋','✨','🤔']) choices.append(button(value,() => {
+    closeDialog();
+    const input = $('message');
+    input.setRangeText(value,input.selectionStart,input.selectionEnd,'end');
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+  },'chip'));
+  dialog('Emoji',choices);
+};
+function field(label,name,{type='text',value='',max,required=false}={}) {
+  const wrapper = node('label','',label);
+  const control = node(type === 'textarea' ? 'textarea' : 'input');
+  if (type !== 'textarea') control.type = type;
+  control.name = name;
+  control.value = value;
+  control.required = required;
+  if (max) control.maxLength = max;
+  if (type === 'checkbox') wrapper.className = 'check-label';
+  wrapper.append(control);
+  return wrapper;
+}
+function form(fields,label,submit) {
+  const f = node('form','stack');
+  f.append(...fields);
+  const action = node('button','primary',label);
+  action.type = 'submit';
+  f.append(action);
+  f.onsubmit = async event => {
+    event.preventDefault();
+    action.disabled = true;
+    try { await submit(Object.fromEntries(new FormData(f))); }
+    catch (error) { report(error); }
+    finally { action.disabled = false; }
+  };
+  return f;
+}
+function createRoom(type) {
+  dialog(type === 'group' ? 'New group' : 'New channel',form([
+    field('Name','name',{max:80,required:true}),
+    field('Description','description',{type:'textarea',max:400}),
+    field('Public','public',{type:'checkbox',value:'yes'})
+  ],'Create',async data => {
+    const room = await api('/rooms','POST',{ ...data,type,public:data.public === 'yes' });
+    state.filter = 'all';
+    updateTabs();
+    await refreshRooms();
+    await openRoom(room.id);
+  }));
+}
+function newConversation() {
+  dialog('New conversation',button('Find a person',() => {
+    closeDialog();
+    $('search').focus();
+  },'option','search'),button('Create a group',() => createRoom('group'),'option','users'),
+  button('Create a channel',() => createRoom('channel'),'option','channel'));
+}
+function openPerson(person) {
+  const actions = [button('Message',async () => {
+    const room = await api('/rooms','POST',{type:'direct',peer:person.id});
+    await refreshRooms();
+    await openRoom(room.id);
+  },'option','logo'),button(person.contact ? 'Remove contact' : 'Add contact',async () => {
+    await api('/people/'+person.id+'/contact',person.contact ? 'DELETE' : 'POST');
+    person.contact = !person.contact;
+    openPerson(person);
+  }),button('Block user',() => confirmBlock(person),'option danger'),
+  button('Report user',() => reportPerson(person),'option danger')];
+  dialog(person.display || '@'+person.username,node('small','','@'+person.username),...(person.bio ? [node('p','',person.bio)] : []),...actions);
+}
+function reportPerson(person) {
+  dialog('Report @'+person.username,form([field('Reason','reason',{type:'textarea',max:1000,required:true})],'Send report',async data => {
+    await api('/people/'+person.id+'/report','POST',data);
+    closeDialog();
+    notify('Report submitted');
+  }));
+}
+function confirmBlock(person) {
+  dialog('Block @'+person.username+'?',button('Block user',async () => {
+    await api('/people/'+person.id+'/block','POST',{});
+    closeDialog();
+    notify('User blocked');
+  },'option danger'),button('Cancel',closeDialog));
+}
+let searchTimer;
+$('search').oninput = () => {
+  clearTimeout(searchTimer);
+  const query = $('search').value.trim();
+  if (!query) { renderRooms(); return; }
+  searchTimer = setTimeout(async () => {
+    if (query.length < 2) { $('room-list').replaceChildren(node('p','list-empty','Enter at least two characters')); return; }
+    try {
+      const results = await api('/search?q='+encodeURIComponent(query));
+      if ($('search').value.trim() !== query) return;
+      const list = $('room-list');
+      list.replaceChildren();
+      const mine = state.rooms.filter(r => r.name.toLowerCase().includes(query.toLowerCase()));
+      if (mine.length) list.append(node('p','list-label','Your conversations'));
+      for (const r of mine) list.append(listRow(r.name,r.peer?'@'+r.peer:r.type,() => openRoom(r.id)));
+      if (results.people.length) list.append(node('p','list-label','People'));
+      for (const p of results.people) list.append(listRow(p.display || p.username,'@'+p.username,() => openPerson(p)));
+      const discover = results.rooms.filter(r => !r.joined);
+      if (discover.length) list.append(node('p','list-label','Public groups and channels'));
+      for (const r of discover) list.append(listRow(r.name,r.type,() => {
+        dialog(r.name,node('small','','Public '+r.type),...(r.description ? [node('p','',r.description)] : []),button('Join '+r.type,async () => {
+          await api('/rooms/'+r.id+'/join','POST',{});
+          await refreshRooms();
+          await openRoom(r.id);
+        },'primary'));
+      }));
+      if (!list.childElementCount) list.append(node('p','list-empty','No results'));
+    } catch (error) { report(error); }
+  },280);
+};
+function updateTabs() {
+  for (const tab of document.querySelectorAll('[data-filter]')) tab.setAttribute('aria-pressed',String(tab.dataset.filter === state.filter));
+}
+for (const tab of document.querySelectorAll('[data-filter]')) tab.onclick = () => {
+  state.filter = tab.dataset.filter;
+  $('search').value = '';
+  updateTabs();
+  renderRooms();
+};
+async function roomOptions() {
+  const room = current();
+  if (!room) return;
+  const actions = [];
+  for (const [key,label,inverse] of [['pinned','Pin conversation','Unpin conversation'],['muted','Mute conversation','Unmute conversation'],['archived','Archive conversation','Unarchive conversation']]) {
+    actions.push(button(room[key] ? inverse : label,async () => {
+      await api('/rooms/'+room.id+'/preferences','PATCH',{ [key]:!room[key] });
+      closeDialog();
+      if (key === 'archived' && !room[key]) back();
+      await refreshRooms();
+    }));
+  }
+  if (room.type === 'direct') {
+    const peer = { id:room.peer_id,username:room.peer };
+    actions.push(button('Block user',() => confirmBlock(peer),'option danger'),button('Report user',() => reportPerson(peer),'option danger'));
+  } else {
+    actions.push(button('Members',async () => {
+      const members = await api('/rooms/'+room.id+'/members');
+      dialog('Members',...members.map(member => node('p','option',(member.display || '@'+member.username)+' · '+member.role)));
+    },'option','users'));
+    if (room.role === 'owner') actions.push(button('Add member',() => {
+      dialog('Add member',form([field('Username','username',{required:true,max:24})],'Add member',async data => {
+        const name = data.username.trim().toLowerCase();
+        const results = await api('/search?q='+encodeURIComponent(name));
+        const person = results.people.find(p => p.username === name);
+        if (!person) throw new Error('User unavailable.');
+        await api('/rooms/'+room.id+'/members','POST',{ user:person.id });
+        closeDialog();
+        notify('Member added');
+      }));
+    }));
+  }
+  dialog(room.name,...actions);
+}
+async function notificationSettings() {
+  const { subscribed } = await api('/push');
+  const label = subscribed ? 'Disable notifications' : 'Enable notifications';
+  dialog('Browser notifications',button(label,async () => {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (!registration?.active) throw new Error('Reload Open Chat before enabling notifications.');
+    const current = await registration.pushManager.getSubscription();
+    if (subscribed) {
+      await api('/push','DELETE');
+      if (current) await current.unsubscribe();
+    } else {
+      if (await Notification.requestPermission() !== 'granted') throw new Error('This browser has denied notification permission.');
+      const key = Uint8Array.from(atob(state.me.pushKey.replace(/-/g,'+').replace(/_/g,'/')),char => char.charCodeAt(0));
+      const subscription = current ?? await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+      try { await api('/push','POST',subscription.toJSON()); }
+      catch (error) {
+        if (!current) await subscription.unsubscribe();
+        throw error;
+      }
+    }
+    await notificationSettings();
+  },'primary'));
+}
+function settings() {
+  const me = state.me;
+  const appearance = node('label','','Appearance');
+  const select = node('select');
+  select.name = 'theme';
+  for (const value of ['system','light','dark']) {
+    const option = node('option','',value[0].toUpperCase()+value.slice(1));
+    option.value = value;
+    select.append(option);
+  }
+  select.value = me.theme;
+  appearance.append(select);
+  const section = node('div','dialog-section');
+  if (me.pushKey && 'PushManager' in window && 'Notification' in window) section.append(button('Browser notifications',notificationSettings));
+  section.append(button('Change password',() => {
+    dialog('Change password',node('small','','Changing your password signs out other sessions and invalidates recovery codes.'),form([
+      field('Current password','current',{type:'password',required:true}),
+      field('New password','password',{type:'password',required:true})
+    ],'Change password',async data => {
+      await api('/password','POST',data);
+      closeDialog();
+      notify('Password changed');
+    }));
+  }));
+  section.append(button('Recovery codes',() => {
+    dialog('Generate recovery codes',node('small','','Generating new codes replaces your existing codes. Save the new codes somewhere private.'),form([
+      field('Confirm password','password',{type:'password',required:true})
+    ],'Generate codes',async data => {
+      const result = await api('/recovery-codes','POST',data);
+      const list = node('ul','recovery-codes');
+      for (const code of result.codes) list.append(node('li','',code));
+      dialog('Save your recovery codes',list,button('Copy codes',async () => {
+        await navigator.clipboard.writeText(result.codes.join('\n'));
+        notify('Codes copied');
+      },'secondary'),button('Done',closeDialog,'primary'));
+    }));
+  }),button('Active sessions',async () => {
+    const sessions = await api('/sessions');
+    dialog('Active sessions',...sessions.map(s => button(s.current ? 'This session · '+dateFormat.format(s.created) : 'Revoke session · '+dateFormat.format(s.created),async () => {
+      if (s.current) return settings();
+      dialog('Revoke this session?',node('small','',s.device),button('Revoke session',async () => {
+        await api('/sessions/'+s.id,'DELETE');
+        settings();
+      },'option danger'),button('Cancel',settings));
+    })),button('Sign out everywhere',() => signOut(true),'option danger'));
+  }),button('Blocked users',async () => {
+    const blocked = await api('/blocks');
+    dialog('Blocked users',...(blocked.length ? blocked.map(p => button('Unblock @'+p.username,async () => {
+      await api('/people/'+p.id+'/block','DELETE');
+      settings();
+    })) : [node('p','list-empty','No blocked users')]));
+  }),button('Sign out',() => signOut(false),'option danger'));
+  dialog('Settings',form([
+    field('Display name','display',{value:me.display,max:60}),
+    field('Bio','bio',{type:'textarea',value:me.bio,max:300}),
+    appearance
+  ],'Save changes',async data => {
+    state.me = await api('/me','PATCH',data);
+    displayAccount();
+    closeDialog();
+    notify('Settings saved');
+  }),section);
+}
+async function signOut(all) {
+  await api('/logout','POST',{ all });
+  closeDialog();
+  back();
+  state.rooms = [];
+  state.filter = 'all';
+  updateTabs();
+  showAuth();
+}
+let threadSearchTimer;
+$('thread-search').oninput = () => {
+  clearTimeout(threadSearchTimer);
+  threadSearchTimer = setTimeout(() => refreshThread({bottom:true}).catch(report),260);
+};
+$('thread-search-button').onclick = () => { $('thread-search-wrap').hidden = false; $('thread-search').focus(); };
+$('close-search').onclick = asyncAction(async () => {
+  $('thread-search-wrap').hidden = true;
+  $('thread-search').value = '';
+  await refreshThread({bottom:true});
+});
+$('new').onclick = newConversation;
+$('blank-new').onclick = newConversation;
+$('back').onclick = back;
+$('settings').onclick = settings;
+$('room-settings').onclick = asyncAction(roomOptions);
+$('dialog-close').onclick = closeDialog;
+try { await showWorkspace(await api('/me')); }
+catch (error) { showAuth(); if (error.status !== 401) report(error); }
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
