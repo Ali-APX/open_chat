@@ -33,7 +33,12 @@ export async function connect({ uri = process.env.MONGODB_URI, database = proces
   const db = client.db(database);
   try {
     const topology = await db.command({hello:1});
-    if (!topology.setName && topology.msg !== 'isdbgrid') throw new Error('MongoDB transactions require a replica set or sharded cluster.');
+    if (topology.isreplicaset && !topology.setName) {
+      throw new Error('MongoDB replica set is not initialized. Run rs.initiate() on the MongoDB host, wait for a primary, then restart Open Chat.');
+    }
+    if (!topology.setName && topology.msg !== 'isdbgrid') {
+      throw new Error('MONGODB_URI points to a standalone MongoDB server. Open Chat requires transactions. Configure that server as a replica set or use an existing replica set or sharded cluster. See docs/mongo-startup.md.');
+    }
     for (const [name,definitions] of Object.entries(indexes)) {
       await db.collection(name).createIndexes(definitions.map(([key,unique,sparse,expireAfterSeconds]) => ({key,unique:Boolean(unique),sparse:Boolean(sparse),...(expireAfterSeconds === undefined ? {} : {expireAfterSeconds})})));
     }

@@ -7,14 +7,13 @@ Open Chat is a self-hostable browser messaging application. The Node.js server u
 Requires Node.js 24 and a MongoDB replica set. The optional local Compose configuration binds its development-only database to loopback.
 
 ```sh
-docker compose -f compose.dev.yaml up -d
-docker compose -f compose.dev.yaml exec mongo mongosh --quiet --eval 'rs.initiate({_id:"openchat",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+docker compose -f compose.dev.yaml up -d --wait
 cp .env.example .env
 npm ci
 npm start
 ```
 
-Initialize the replica set only once. Wait for a writable primary before starting the application. Open `http://localhost:3000` using the exact hostname in `APP_ORIGIN`.
+The development stack initializes its replica set automatically and waits for a writable primary. Open `http://localhost:3000` using the exact hostname in `APP_ORIGIN`.
 
 ```sh
 npm run build
@@ -39,6 +38,8 @@ The integration and Chromium tests each use a fresh, randomly named MongoDB data
 - Administrator MFA, reports and suspensions, audit history, and optional privacy-preserving Web Push.
 
 ## Configuration and deployment
+
+For the standalone MongoDB startup error, follow the [database startup guide](docs/mongo-startup.md).
 
 Use a managed MongoDB replica set or a monitored, authenticated replica set with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
 
