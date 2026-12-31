@@ -115,7 +115,7 @@ function renderRooms() {
     if (selectedFolder) return selectedFolder.has(room.id);
     if (state.filter === 'archived') return room.archived;
     return !room.archived && (state.filter === 'all' || room.type === state.filter ||
-      (state.filter === 'unread' && room.unread > 0));
+      (state.filter === 'unread' && (room.unread > 0 || room.marked_unread)));
   });
   list.replaceChildren();
   if (!rooms.length) list.append(node('p','list-empty',state.filter === 'archived' ? 'No archived conversations' : state.filter === 'unread' ? 'No unread conversations' : 'No conversations yet'));
@@ -128,6 +128,13 @@ function renderRooms() {
     const meta = node('span','room-meta');
     if (room.sent) meta.append(node('small','',timeFormat.format(room.sent)));
     if (room.unread) meta.append(node('span','badge',room.unread > 99 ? '99+' : room.unread));
+    if (room.marked_unread && !room.unread) {
+      const marker = node('span','unread-marker');
+      marker.setAttribute('role','img');
+      marker.setAttribute('aria-label','Marked unread');
+      marker.title = 'Marked unread';
+      meta.append(marker);
+    }
     row.append(meta);
     list.append(row);
   }
@@ -186,6 +193,12 @@ async function openRoom(id) {
   renderRooms();
   threadHeader();
   await refreshThread({ bottom:true });
+  if (state.selected === id && current()?.marked_unread) {
+    await api('/rooms/'+id+'/preferences','PATCH',{marked_unread:false});
+    const room = state.rooms.find(room => room.id === id);
+    if (room) room.marked_unread = 0;
+    if (!$('search').value.trim()) renderRooms();
+  }
 }
 function back() {
   flushDraft();
@@ -592,7 +605,15 @@ for (const tab of document.querySelectorAll('[data-filter]')) tab.onclick = () =
 async function roomOptions() {
   const room = current();
   if (!room) return;
-  const actions = [button('Scheduled messages',() => openScheduled(room))];
+  const actions = [button('Scheduled messages',() => openScheduled(room)),
+    button('Mark as unread',async () => {
+      await api('/rooms/'+room.id+'/preferences','PATCH',{marked_unread:true});
+      const latest = state.rooms.find(entry => entry.id === room.id);
+      if (latest) latest.marked_unread = 1;
+      closeDialog();
+      if (state.selected === room.id) back();
+      else if (!$('search').value.trim()) renderRooms();
+    })];
   if (room.type !== 'channel' || room.role !== 'member') actions.unshift(button('Schedule a message',() => scheduleEditor(room)));
   for (const [key,label,inverse] of [['pinned','Pin conversation','Unpin conversation'],['muted','Mute conversation','Unmute conversation'],['archived','Archive conversation','Unarchive conversation']]) {
     actions.push(button(room[key] ? inverse : label,async () => {
