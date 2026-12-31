@@ -39,6 +39,28 @@ test('desktop and mobile accounts can exchange messages through the interface',a
     await mobile.getByRole('textbox',{name:'Message',exact:true}).fill('Hello from mobile');
     await mobile.getByRole('button',{name:'Send message'}).click();
     await desktop.getByRole('article').getByText('Hello from mobile',{exact:true}).waitFor();
+    await composer.fill('**Formatted message** <b>literal</b>');
+    await composer.press('Enter');
+    const formatted = mobile.getByRole('article').filter({hasText:'Formatted message'});
+    await formatted.locator('strong').getByText('Formatted message',{exact:true}).waitFor();
+    assert.equal(await formatted.locator('b').count(),0);
+    await desktop.getByRole('button',{name:'Create poll',exact:true}).click();
+    const pollDialog = desktop.getByRole('dialog',{name:'Create poll'});
+    await pollDialog.getByLabel('Question').fill('Best meeting slot?');
+    await pollDialog.getByLabel('Choices, one per line').fill('Morning\nAfternoon');
+    await pollDialog.getByRole('button',{name:'Send poll'}).click();
+    const mobilePoll = mobile.getByRole('article').filter({hasText:'Best meeting slot?'});
+    await mobilePoll.getByRole('radio',{name:/Morning/}).check();
+    await mobilePoll.getByRole('button',{name:'Vote',exact:true}).click();
+    const desktopPoll = desktop.getByRole('article').filter({hasText:'Best meeting slot?'});
+    await desktopPoll.getByRole('radio',{name:/Morning 1/}).waitFor();
+    await desktop.getByRole('button',{name:'Message options'}).last().click();
+    await desktop.getByRole('button',{name:'Save message',exact:true}).click();
+    await desktop.getByLabel('Personal note').fill('Planning');
+    await desktop.getByRole('button',{name:'Save message',exact:true}).click();
+    await desktop.getByRole('button',{name:'Saved messages',exact:true}).click();
+    await desktop.getByRole('dialog',{name:'Saved messages'}).getByText('Planning',{exact:true}).waitFor();
+    await desktop.getByRole('button',{name:'Close dialog'}).click();
     await mobile.getByRole('button',{name:'Back to conversations'}).click();
     await mobile.getByRole('searchbox',{name:'Search people and chats'}).waitFor();
     for (const width of [320,360,375,390,430,768,1024,1280,1440,1920]) {

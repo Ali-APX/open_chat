@@ -14,6 +14,7 @@ const assets = new Map([
   ['/style.css',['style.css','text/css']], ['/app.js',['app.js','text/javascript']],
   ['/admin.js',['admin.js','text/javascript']], ['/http.js',['http.js','text/javascript']],
   ['/icons.js',['icons.js','text/javascript']], ['/sw.js',['sw.js','text/javascript']],
+  ['/format.js',['format.js','text/javascript']],
   ['/manifest.webmanifest',['manifest.webmanifest','application/manifest+json']],
   ['/icon.svg',['icon.svg','image/svg+xml']]
 ]);

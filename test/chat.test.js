@@ -103,6 +103,36 @@ test('accounts, authorization, realtime messaging, room discovery and session re
     body:'',nonce:randomUUID(),file:{name:'notes.txt',data:Buffer.from('Plain text').toString('base64')}
   }})).status,400);
 
+  const bookmarkPath = '/rooms/'+room+'/messages/'+attachment.data.id+'/bookmark';
+  assert.equal((await call(bookmarkPath,{method:'POST',cookie:bob.cookie,data:{note:'personal reference'}})).status,200);
+  assert.equal((await call('/bookmarks?q=reference',{cookie:bob.cookie})).data.messages[0].bookmark,'personal reference');
+  assert.equal((await call('/bookmarks',{cookie:alice.cookie})).data.messages.length,0);
+  assert.equal((await call(bookmarkPath,{method:'POST',cookie:eve.cookie,data:{note:'blocked'}})).status,404);
+  assert.equal((await call(bookmarkPath,{method:'DELETE',cookie:bob.cookie})).status,200);
+  assert.equal((await call('/bookmarks',{cookie:bob.cookie})).data.messages.length,0);
+
+  const createdPoll = await call('/rooms/'+room+'/messages',{method:'POST',cookie:alice.cookie,data:{
+    body:'Choose a lunch spot',nonce:randomUUID(),poll:{ options:['Park','Café'], anonymous:true }
+  }});
+  assert.equal(createdPoll.status,200);
+  const pollMessage = createdPoll.data.id;
+  const pollPath = '/rooms/'+room+'/messages/'+pollMessage;
+  assert.equal((await call(pollPath+'/vote',{method:'POST',cookie:eve.cookie,data:{choices:[0]}})).status,404);
+  assert.equal((await call(pollPath+'/vote',{method:'POST',cookie:bob.cookie,data:{choices:[0,1]}})).status,400);
+  assert.equal((await call(pollPath+'/vote',{method:'POST',cookie:bob.cookie,data:{choices:[0]}})).status,200);
+  assert.equal((await call(pollPath+'/vote',{method:'POST',cookie:bob.cookie,data:{choices:[1]}})).status,200);
+  const search = await call('/rooms/'+room+'/messages?kind=poll&sender=alice',{cookie:alice.cookie});
+  assert.deepEqual(search.data.messages.map(m => m.id),[pollMessage]);
+  assert.deepEqual(search.data.messages[0].poll.options.map(o => [o.votes,o.mine]),[[0,0],[1,0]]);
+  assert.equal((await call(pollPath+'/voters',{cookie:alice.cookie})).status,404);
+  assert.equal((await call(pollPath+'/pin',{method:'POST',cookie:bob.cookie})).status,200);
+  assert.equal((await call('/rooms/'+room+'/messages',{cookie:alice.cookie})).data.pinned.id,pollMessage);
+  assert.equal((await call(pollPath+'/close-poll',{method:'POST',cookie:bob.cookie})).status,403);
+  assert.equal((await call(pollPath+'/close-poll',{method:'POST',cookie:alice.cookie})).status,200);
+  assert.equal((await call(pollPath+'/vote',{method:'POST',cookie:bob.cookie,data:{choices:[]}})).status,409);
+  assert.equal((await call(pollPath,{method:'DELETE',cookie:alice.cookie})).status,200);
+  assert.equal((await call('/rooms/'+room+'/messages',{cookie:bob.cookie})).data.pinned,null);
+
   const privateRoom = (await call('/rooms',{method:'POST',cookie:alice.cookie,data:{type:'group',name:'Launch crew',public:false}})).data.id;
   const channel = (await call('/rooms',{method:'POST',cookie:alice.cookie,data:{type:'channel',name:'Launch news',public:true}})).data.id;
   assert.deepEqual((await call('/search?q=launch',{cookie:bob.cookie})).data.rooms.map(r => r.id),[channel]);

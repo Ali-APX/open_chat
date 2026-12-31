@@ -13,6 +13,8 @@ const paths = {
   close:'<path d="m6 6 12 12M18 6 6 18"/>',
   archive:'<path d="M4 9v11h16V9M3 4h18v5H3zM10 13h4"/>',
   check:'<path d="m5 12 4 4L19 6"/>',
+  bookmark:'<path d="M6 4h12v17l-6-4-6 4V4Z"/>',
+  poll:'<path d="M4 20h16M8 16v-4m4 4V5m4 11V9"/>',
   inbox:'<path d="M4 6h16l2 9v4H2v-4l2-9Zm-2 9h6l2 2h4l2-2h6"/>',
   arrow:'<path d="M5 12h14m-7-7 7 7-7 7"/>'
 };

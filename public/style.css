@@ -155,3 +155,21 @@ input[type=checkbox] { width:auto }
 .recovery-codes { padding-inline-start:24px; font-family:ui-monospace,monospace; font-size:.8rem; overflow-wrap:anywhere; line-height:1.75 }
 .attachment { display:block; color:var(--accent); overflow-wrap:anywhere; padding:4px 0 }
 #file-context span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.search-fields { flex:1; min-width:0; display:grid; gap:7px }
+.search-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+.search-filters input,.search-filters select { padding:7px }
+.pinned-message { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; padding:9px 16px; background:var(--soft); color:var(--accent); border-bottom:1px solid var(--line); font-size:.84rem }
+.message-body pre,.message-body blockquote { margin:5px 0; padding:6px 9px; background:var(--hover); border-radius:4px }
+.message-body pre { white-space:pre-wrap; overflow-wrap:anywhere }
+.message-body code { font-family:ui-monospace,monospace }
+.message-body a { color:var(--accent) }
+.message-body ul,.message-body ol { margin:4px 0; padding-inline-start:24px }
+.spoiler { display:inline-block; background:var(--hover); border-radius:4px; padding:0 4px }
+.spoiler summary { cursor:pointer; color:var(--accent) }
+.poll-question { font-weight:650; overflow-wrap:anywhere }
+.poll-card { display:grid; gap:6px; min-width:min(210px,54vw); margin-top:7px }
+.poll-card label { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px; padding:5px 7px; background:var(--surface); border-radius:6px; overflow-wrap:anywhere }
+.poll-card input { width:auto; margin:0 }
+.saved-search { margin-bottom:8px }
+.saved-card { display:grid; gap:5px; border-bottom:1px solid var(--line); padding:8px 0; overflow-wrap:anywhere }
+@media (max-width:380px) { .search-filters { grid-template-columns:repeat(2,minmax(0,1fr)) } }

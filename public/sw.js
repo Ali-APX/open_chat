@@ -1,5 +1,5 @@
-const cacheName = 'open-chat-shell-v1';
-const shell = ['/', '/style.css', '/app.js', '/http.js', '/icons.js', '/icon.svg', '/manifest.webmanifest'];
+const cacheName = 'open-chat-shell-v2';
+const shell = ['/', '/style.css', '/app.js', '/http.js', '/icons.js', '/format.js', '/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install',event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)));
 });

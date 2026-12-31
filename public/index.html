@@ -49,6 +49,7 @@
       <div class="account">
         <span class="avatar" id="account-avatar"></span>
         <div class="person"><strong id="account-name"></strong><small id="account-handle"></small></div>
+        <button id="bookmarks" class="icon-button" type="button" aria-label="Saved messages" data-icon="bookmark"></button>
         <button id="settings" class="icon-button" type="button" aria-label="Settings" data-icon="settings"></button>
       </div>
     </aside>
@@ -64,7 +65,16 @@
           <button id="thread-search-button" class="icon-button" type="button" aria-label="Search messages" data-icon="search"></button>
           <button id="room-settings" class="icon-button" type="button" aria-label="Conversation options" data-icon="more"></button>
         </header>
-        <div id="thread-search-wrap" class="thread-search" hidden><input id="thread-search" type="search" placeholder="Search messages" aria-label="Search messages"><button id="close-search" class="icon-button" type="button" aria-label="Close search" data-icon="close"></button></div>
+        <div id="thread-search-wrap" class="thread-search" hidden>
+          <div class="search-fields"><input id="thread-search" type="search" placeholder="Search messages" aria-label="Search messages">
+          <div class="search-filters">
+            <input id="search-sender" type="text" placeholder="Username" aria-label="Filter by sender" maxlength="24">
+            <input id="search-date" type="date" aria-label="Filter by date (UTC)">
+            <select id="search-kind" aria-label="Filter by message type"><option value="">All types</option><option value="file">Attachments</option><option value="poll">Polls</option><option value="link">Links</option></select>
+          </div></div>
+          <button id="close-search" class="icon-button" type="button" aria-label="Close search" data-icon="close"></button>
+        </div>
+        <button id="pinned-message" type="button" class="pinned-message" hidden></button>
         <div id="history" class="history" tabindex="0" aria-label="Message history"></div>
         <footer class="composer" id="composer">
           <div id="compose-context" class="compose-context" hidden><span></span><button type="button" id="cancel-compose" class="icon-button" aria-label="Cancel" data-icon="close"></button></div>
@@ -72,6 +82,7 @@
           <form id="send-form">
             <button type="button" id="attach" class="icon-button" aria-label="Attach file" data-icon="paperclip" hidden></button>
             <input id="file" type="file" accept=".png,.jpg,.jpeg,.pdf" hidden>
+            <button type="button" id="create-poll" class="icon-button" aria-label="Create poll" data-icon="poll"></button>
             <button type="button" id="emoji" class="icon-button" aria-label="Insert emoji" data-icon="smile"></button>
             <textarea id="message" rows="1" maxlength="8000" aria-label="Message" placeholder="Write a message…"></textarea>
             <button type="submit" class="icon-button send-button" aria-label="Send message" data-icon="send"></button>
@@ -80,7 +91,7 @@
       </div>
     </section>
   </main>
-  <dialog id="dialog"><div class="dialog-header"><h2 id="dialog-title"></h2><button id="dialog-close" type="button" aria-label="Close dialog" class="icon-button" data-icon="close"></button></div><div id="dialog-body"></div></dialog>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-header"><h2 id="dialog-title"></h2><button id="dialog-close" type="button" aria-label="Close dialog" class="icon-button" data-icon="close"></button></div><div id="dialog-body"></div></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

@@ -1,9 +1,11 @@
 import { api,node } from './http.js';
+import { formattedMessage } from './format.js';
 import { icon } from './icons.js';
 
 const $ = id => document.getElementById(id);
 const state = { me:null, rooms:[], selected:null, messages:[], before:null, read:null, filter:'all', mode:'login', composing:null };
 const emoji = ['👍','❤️','😂','🎉','👀','🙌'];
+const pollSelections = new Map();
 const dateFormat = new Intl.DateTimeFormat(undefined,{dateStyle:'medium'});
 const timeFormat = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const initials = name => [...name.trim()].slice(0,2).join('');
@@ -61,6 +63,7 @@ function setMode(mode) {
 }
 function showAuth() {
   state.me = null;
+  pollSelections.clear();
   clearTimeout(retry);
   clearTimeout(syncTimer);
   syncTimer = null;
@@ -155,7 +158,8 @@ async function openRoom(id) {
     state.messages = [];
     state.before = null;
     $('history').replaceChildren();
-    $('thread-search').value = '';
+    clearThreadSearch();
+    $('pinned-message').hidden = true;
     $('thread-search-wrap').hidden = true;
     cancelCompose();
     selectFile(null);
@@ -187,10 +191,12 @@ function back() {
 function messageRow(message) {
   const mine = message.sender === state.me.id;
   const row = node('div',mine ? 'message-row mine' : 'message-row');
+  row.id = 'message-row-'+message.id;
   const bubble = node('article','bubble');
   if (!mine && current()?.type !== 'direct') bubble.append(node('p','sender',message.display || message.username));
   if (message.reply) bubble.append(node('p','quote',message.quote ?? 'Message unavailable'));
-  if (message.body) bubble.append(node('p','message-body',message.body));
+  if (message.body) bubble.append(message.poll ? node('p','poll-question',message.body) : formattedMessage(message.body));
+  if (message.poll) bubble.append(pollCard(message));
   if (message.attachment) {
     const link = node('a','attachment',message.attachment);
     link.href = '/api/rooms/'+message.room+'/files/'+message.id;
@@ -216,7 +222,7 @@ function renderHistory({bottom = false, prepend = false} = {}) {
   const atBottom = oldHeight - oldTop - history.clientHeight < 90;
   const content = document.createDocumentFragment();
   if (state.before) content.append(button('Load earlier messages',() => refreshThread({ prepend:true }),'secondary'));
-  if (!state.messages.length) content.append(node('p','history-empty',$('thread-search').value ? 'No matching messages' : 'No messages yet'));
+  if (!state.messages.length) content.append(node('p','history-empty',$('thread-search-wrap').hidden ? 'No messages yet' : 'No matching messages'));
   let lastDate;
   for (const message of state.messages) {
     const date = dateFormat.format(message.sent);
@@ -237,14 +243,22 @@ async function refreshThread({bottom = false, prepend = false} = {}) {
   if (prepend && state.before) params.set('before',state.before);
   const query = $('thread-search').value.trim();
   if (query) params.set('q',query);
+  for (const [key,id] of [['sender','search-sender'],['date','search-date'],['kind','search-kind']]) {
+    const value = $(id).value.trim();
+    if (value) params.set(key,value);
+  }
+  const filtering = [...params.keys()].some(key => key !== 'before');
   const page = await api('/rooms/'+room+'/messages?'+params);
   if (seq !== threadSeq || room !== state.selected) return;
   state.before = page.before;
   state.read = page.read;
+  state.pinned = page.pinned;
+  $('pinned-message').hidden = !page.pinned || filtering;
+  if (page.pinned) $('pinned-message').textContent = 'Pinned · '+(page.pinned.body || page.pinned.attachment || 'Message');
   state.messages = prepend ? [...page.messages,...state.messages] : page.messages;
   renderHistory({bottom,prepend});
   const latest = state.messages.at(-1)?.id;
-  if (latest && !query && !prepend && latest > (current()?.seen ?? 0) && document.visibilityState === 'visible') {
+  if (latest && !filtering && !prepend && latest > (current()?.seen ?? 0) && document.visibilityState === 'visible') {
     await api('/rooms/'+room+'/read','POST',{ id:latest });
     if (current()?.id === room) current().seen = latest;
   }
@@ -411,7 +425,23 @@ function messageOptions(message) {
     button('Reply',() => beginCompose('reply',message)),
     button('Copy text',async () => { await navigator.clipboard.writeText(message.body); closeDialog(); notify('Copied to clipboard'); })
   ];
-  if (message.sender === state.me.id) actions.push(button('Edit',() => beginCompose('edit',message)));
+  actions.push(button(message.bookmark !== undefined ? 'Edit saved note' : 'Save message',() => bookmarkMessage(message),'option','bookmark'));
+  if (current()?.type === 'direct' || current()?.role === 'owner') {
+    const pinned = state.pinned?.id === message.id;
+    actions.push(button(pinned ? 'Unpin message' : 'Pin message',async () => {
+      await api(messagePath(message)+'/pin',pinned ? 'DELETE' : 'POST');
+      closeDialog();
+      await refreshThread();
+    }));
+  }
+  if (message.poll && !message.poll.closed && (message.sender === state.me.id || current()?.role === 'owner')) {
+    actions.push(button('Close poll',() => dialog('Close this poll?',button('Close poll',async () => {
+      await api(messagePath(message)+'/close-poll','POST');
+      closeDialog();
+      await refreshThread();
+    },'option danger'),button('Cancel',closeDialog))));
+  }
+  if (message.sender === state.me.id && !message.poll) actions.push(button('Edit',() => beginCompose('edit',message)));
   if (message.sender === state.me.id || current()?.role === 'owner') actions.push(button('Delete',() => {
     dialog('Delete this message?',button('Delete for everyone',async () => {
       await api('/rooms/'+message.room+'/messages/'+message.id,'DELETE');
@@ -676,15 +706,18 @@ async function signOut(all) {
   updateTabs();
   showAuth();
 }
+function clearThreadSearch() {
+  for (const id of ['thread-search','search-sender','search-date','search-kind']) $(id).value = '';
+}
 let threadSearchTimer;
-$('thread-search').oninput = () => {
+for (const id of ['thread-search','search-sender','search-date','search-kind']) $(id).oninput = () => {
   clearTimeout(threadSearchTimer);
   threadSearchTimer = setTimeout(() => refreshThread({bottom:true}).catch(report),260);
 };
 $('thread-search-button').onclick = () => { $('thread-search-wrap').hidden = false; $('thread-search').focus(); };
 $('close-search').onclick = asyncAction(async () => {
   $('thread-search-wrap').hidden = true;
-  $('thread-search').value = '';
+  clearThreadSearch();
   await refreshThread({bottom:true});
 });
 $('new').onclick = newConversation;
@@ -696,3 +729,156 @@ $('dialog-close').onclick = closeDialog;
 try { await showWorkspace(await api('/me')); }
 catch (error) { showAuth(); if (error.status !== 401) report(error); }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+function messagePath(message) {
+  return '/rooms/'+message.room+'/messages/'+message.id;
+}
+function bookmarkMessage(message,returnToSaved = false) {
+  async function done() {
+    closeDialog();
+    if (returnToSaved) await savedMessages();
+    else await refreshThread();
+  }
+  const editor = form([field('Personal note','note',{type:'textarea',max:1000,value:message.bookmark ?? ''})],
+    'Save message',async data => {
+      await api(messagePath(message)+'/bookmark','POST',data);
+      await done();
+      notify('Message saved');
+    });
+  const actions = [editor];
+  if (message.bookmark !== undefined) actions.push(button('Remove saved message',async () => {
+    await api(messagePath(message)+'/bookmark','DELETE');
+    await done();
+  },'option danger'));
+  dialog('Save message',...actions);
+}
+
+async function savedMessages() {
+  const search = node('input','saved-search');
+  search.type = 'search';
+  search.placeholder = 'Search saved messages';
+  search.setAttribute('aria-label','Search saved messages');
+  const results = node('div');
+  let serial = 0;
+  let timer;
+  async function load(before) {
+    const current = ++serial;
+    const params = new URLSearchParams({q:search.value});
+    if (before) params.set('before',before);
+    const page = await api('/bookmarks?'+params);
+    if (current !== serial || !results.isConnected) return;
+    if (!before) results.replaceChildren();
+    else results.querySelector('.saved-more')?.remove();
+    if (!page.messages.length && !before) results.append(node('p','list-empty','No saved messages'));
+    for (const message of page.messages) {
+      const row = node('article','saved-card');
+      row.append(node('small','',(message.display || '@'+message.username)+' · '+dateFormat.format(message.sent)));
+      row.append(formattedMessage(message.body || message.attachment || ''));
+      if (message.bookmark) row.append(node('p','quote',message.bookmark));
+      const actions = node('div','chip-row');
+      actions.append(button('Open message',() => openOriginal(message),'secondary'),button('Edit note',() => bookmarkMessage(message,true),'secondary'));
+      row.append(actions);
+      results.append(row);
+    }
+    if (page.before) results.append(button('Load more',() => load(page.before),'secondary saved-more'));
+  }
+  search.oninput = () => {
+    serial++;
+    clearTimeout(timer);
+    timer = setTimeout(() => load().catch(report),250);
+  };
+  dialog('Saved messages',search,results);
+  await load();
+}
+
+async function openOriginal(message) {
+  await openRoom(message.room);
+  if (!state.messages.some(row => row.id === message.id)) {
+    const original = await api(messagePath(message));
+    if (state.selected !== original.room) return;
+    const older = await api('/rooms/'+message.room+'/messages?before='+(message.id+1));
+    if (state.selected !== original.room) return;
+    state.messages = older.messages;
+    state.before = older.before;
+    renderHistory({bottom:true});
+    $('history').prepend(button('Back to latest',() => refreshThread({bottom:true}),'secondary'));
+  }
+  document.getElementById('message-row-'+message.id)?.scrollIntoView({block:'center'});
+}
+
+function pollCard(message) {
+  const { poll } = message;
+  const savedSelection = pollSelections.get(message.id);
+  const card = node('form','poll-card');
+  card.append(node('small','',[
+    poll.anonymous ? 'Anonymous poll' : 'Public poll',
+    poll.closed ? 'Closed' : poll.multiple ? 'Multiple choices' : 'Single choice',
+    !poll.closed && poll.closes ? 'Closes '+dateFormat.format(poll.closes)+' '+timeFormat.format(poll.closes) : ''
+  ].filter(Boolean).join(' · ')));
+  for (const option of poll.options) {
+    const label = node('label');
+    const control = node('input');
+    control.type = poll.multiple ? 'checkbox' : 'radio';
+    control.name = 'vote';
+    control.value = option.position;
+    control.checked = savedSelection ? savedSelection.includes(option.position) : Boolean(option.mine);
+    control.disabled = poll.closed;
+    label.append(control,node('span','',option.label),node('small','',String(option.votes)));
+    card.append(label);
+  }
+  const actions = node('div','chip-row');
+  if (!poll.closed) {
+    card.onchange = () => pollSelections.set(message.id,new FormData(card).getAll('vote').map(Number));
+    const submit = node('button','secondary','Vote');
+    submit.type = 'submit';
+    actions.append(submit);
+    if (poll.options.some(option => option.mine)) actions.append(button('Clear vote',async () => {
+      await api(messagePath(message)+'/vote','POST',{choices:[]});
+      pollSelections.delete(message.id);
+      await refreshThread();
+    },'secondary'));
+    card.onsubmit = asyncAction(async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        const choices = new FormData(card).getAll('vote').map(Number);
+        await api(messagePath(message)+'/vote','POST',{choices});
+        pollSelections.delete(message.id);
+        await refreshThread();
+      } finally { submit.disabled = false; }
+    });
+  }
+  if (!poll.anonymous) actions.append(button('View voters',async () => {
+    const result = await api(messagePath(message)+'/voters');
+    dialog('Poll voters',...(result.voters.length ? result.voters.map(voter =>
+      node('p','option',(voter.display || '@'+voter.username)+' · '+poll.options[voter.position].label)) :
+      [node('p','list-empty','No votes yet')]),
+    ...(result.truncated ? [node('small','','Showing the first 200 votes')] : []));
+  },'secondary'));
+  if (actions.childElementCount) card.append(actions);
+  return card;
+}
+
+$('bookmarks').onclick = asyncAction(savedMessages);
+$('pinned-message').onclick = asyncAction(() => {
+  if (state.pinned) return openOriginal({id:state.pinned.id,room:state.selected});
+});
+$('create-poll').onclick = () => {
+  const room = current();
+  if (!room) return;
+  const nonce = crypto.randomUUID();
+  dialog('Create poll',form([
+    field('Question','question',{max:240,required:true}),
+    field('Choices, one per line','choices',{type:'textarea',max:1010,required:true}),
+    field('Allow multiple choices','multiple',{type:'checkbox',value:'yes'}),
+    field('Show voter names','publicVotes',{type:'checkbox',value:'yes'}),
+    field('Closing time (optional)','closes',{type:'datetime-local'})
+  ],'Send poll',async data => {
+    const options = data.choices.split('\n').map(option => option.trim()).filter(Boolean);
+    const closes = data.closes ? new Date(data.closes).getTime() : null;
+    await api('/rooms/'+room.id+'/messages','POST',{body:data.question,nonce,poll:{options,closes,
+      multiple:data.multiple === 'yes',anonymous:data.publicVotes !== 'yes'}});
+    closeDialog();
+    if (current()?.id === room.id) await refreshThread({bottom:true});
+  }));
+};

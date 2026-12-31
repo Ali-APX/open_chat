@@ -6,7 +6,7 @@ export function connect(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000');
-  const migrations = ['001.sql','002.sql','003.sql','004.sql','005.sql'];
+  const migrations = ['001.sql','002.sql','003.sql','004.sql','005.sql','006.sql'];
   if (db.prepare('PRAGMA user_version').get().user_version < migrations.length) {
     db.exec('BEGIN IMMEDIATE');
     try {
