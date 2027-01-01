@@ -1,26 +1,46 @@
 {
-  "name": "open-chat",
+  "name": "felfelchat",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
-  "engines": {
-    "node": ">=24"
-  },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server/start.js",
-    "test": "node --test --test-concurrency=1 test/*.test.js",
-    "build": "node --check server/start.js && find server public tools -name \"*.js\" -exec node --check {} +",
-    "test:browser": "node --test checks/browser.test.js",
-    "recover:standalone": "node --env-file-if-exists=.env tools/recover-standalone.js",
-    "diagnose": "node --env-file-if-exists=.env tools/diagnose.js"
+    "dev": "node server.mjs",
+    "dev:next": "next dev",
+    "build": "next build",
+    "start": "NODE_ENV=production node server.mjs",
+    "lint": "eslint",
+    "db:migrate": "npx prisma db push",
+    "db:seed": "npx tsx prisma/seed.ts",
+    "db:studio": "npx prisma studio"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
-    "mongodb": "8.0.0",
-    "otpauth": "9.6.0",
-    "web-push": "4.0.0",
-    "ws": "^8.21.1"
+    "@prisma/client": "^5.22.0",
+    "@sentry/node": "^8.55.0",
+    "bcryptjs": "^3.0.3",
+    "browser-image-compression": "^2.0.2",
+    "dotenv": "^17.3.1",
+    "jsonwebtoken": "^9.0.3",
+    "next": "16.1.6",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "socket.io": "^4.8.3",
+    "socket.io-client": "^4.8.3",
+    "swr": "^2.4.0"
   },
   "devDependencies": {
-    "playwright-core": "^1.66.1"
+    "@tailwindcss/postcss": "^4",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.1.6",
+    "prisma": "^5.22.0",
+    "tailwindcss": "^4",
+    "tsx": "^4.21.0",
+    "typescript": "^5"
   }
 }
