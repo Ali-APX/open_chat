@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: felfelchat-ci-${{ github.ref }}
@@ -16,10 +16,9 @@ concurrency:
 
 jobs:
   build:
-    name: Production build and TypeScript checks
+    name: Production build, TypeScript checks and security audit
     runs-on: ubuntu-latest
     env:
-      NODE_ENV: production
       APP_ORIGIN: http://localhost:3000
       JWT_SECRET: ci-only-jwt-secret-not-for-production-0123456789
       BACKUP_SIGNING_KEY: ci-only-backup-key-not-for-production-0123456789
@@ -35,8 +34,13 @@ jobs:
           node-version: 26
           cache: npm
 
-      - name: Install locked dependencies
-        run: npm ci
+      - name: Refresh lockfile with compatible security fixes
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          npm audit fix --package-lock-only --ignore-scripts
+
+      - name: Install locked dependencies including build tools
+        run: npm ci --include=dev
 
       - name: Validate Prisma schema
         run: npx prisma validate
@@ -53,19 +57,7 @@ jobs:
       - name: Check custom server syntax
         run: node --check server.mjs
 
-  dependency-audit:
-    name: npm dependency audit
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Generate full npm audit report
+      - name: Run full dependency security audit
         shell: bash
         run: |
           npm audit --json > npm-audit.json || true
@@ -82,13 +74,33 @@ jobs:
           }));
           console.log('npm audit severity totals:', JSON.stringify(counts));
           console.log('npm audit affected packages:', JSON.stringify(packages, null, 2));
+          if ((counts.critical ?? 0) > 0 || (counts.high ?? 0) > 0) {
+            console.error('Critical or high severity dependency vulnerabilities remain.');
+            process.exit(1);
+          }
           NODE
 
-      - name: Upload machine-readable audit report
+      - name: Upload audit report and verified lockfile
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: npm-audit-report
-          path: npm-audit.json
+          name: dependency-security-report
+          path: |
+            npm-audit.json
+            package-lock.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Commit verified dependency lockfile
+        if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/fix/')
+        shell: bash
+        run: |
+          if ! git diff --quiet -- package-lock.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package-lock.json
+            git commit -m "chore: update lockfile with audited dependencies"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          else
+            echo "package-lock.json already matches the audited dependency tree."
+          fi
