@@ -6,8 +6,9 @@ Older builds reject standalone MongoDB. The current build detects it and support
 
 For a fresh deployment on Runflare or another Node.js host:
 
-1. Set `MONGODB_URI` to the host-provided standalone connection string. Remove any manually appended `replicaSet` parameter. Set `MONGODB_DATABASE` to your intended database name and `APP_ORIGIN` to your public HTTPS URL.
+1. Set `MONGODB_URI` to the host-provided standalone connection string. Remove any manually appended `replicaSet` parameter. Set `MONGODB_DATABASE` to your intended database name and `APP_ORIGIN` to your public HTTPS URL (an origin only, without a path). Production now defaults to `HOST=0.0.0.0`; set it explicitly only when your host requires a different bind address.
 2. Run `npm ci` for install and `npm start` for startup. Run **one app instance** against the database. Use stop-first deployments so the old process releases the database lock before the new process starts. A fresh database needs no import.
+3. Run `npm run diagnose` to perform read-only checks of the runtime, configuration, MongoDB topology, and standalone lock state. It never prints the connection URI or secrets.
 3. Check `GET /api/health`. Create a test account and verify messaging before inviting users.
 
 Standalone uses a durable undo log and serializes database operations within the app process. The application database account needs write permission for the lock and journal collections. Other processes must not write directly to the app database while Open Chat is running. Stop the app before using maintenance scripts that open the database through the application adapter. MongoDB must support journaled writes.

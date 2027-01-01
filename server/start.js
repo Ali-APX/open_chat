@@ -2,9 +2,23 @@ import { createApp } from './index.js';
 import { MongoStartupError } from './mongo-connection.js';
 
 const port = Number(process.env.PORT ?? 3000);
-const host = process.env.HOST ?? '127.0.0.1';
-const origin = process.env.APP_ORIGIN ?? `http://localhost:${port}`;
-if (process.env.NODE_ENV === 'production' && !origin.startsWith('https://')) {
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('PORT must be an integer between 1 and 65535.');
+}
+const host = process.env.HOST ?? (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+const configuredOrigin = process.env.APP_ORIGIN ?? `http://localhost:${port}`;
+let parsedOrigin;
+try {
+  parsedOrigin = new URL(configuredOrigin);
+} catch {
+  throw new Error('APP_ORIGIN must be a valid HTTP or HTTPS origin.');
+}
+if (!['http:','https:'].includes(parsedOrigin.protocol) || parsedOrigin.username || parsedOrigin.password ||
+    parsedOrigin.pathname !== '/' || parsedOrigin.search || parsedOrigin.hash) {
+  throw new Error('APP_ORIGIN must contain only an origin, without credentials, path, query, or fragment.');
+}
+const origin = parsedOrigin.origin;
+if (process.env.NODE_ENV === 'production' && parsedOrigin.protocol !== 'https:') {
   throw new Error('Production requires an HTTPS APP_ORIGIN.');
 }
 const app = await createApp({

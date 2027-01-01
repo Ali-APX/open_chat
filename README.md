@@ -43,7 +43,7 @@ For a Node.js host with standalone MongoDB, follow the [standalone deployment gu
 
 Use an authenticated MongoDB server with persistent storage, TLS, backups and a restricted network. Give the app a database-scoped MongoDB account. Configure an exact HTTPS `APP_ORIGIN` and forward WebSocket upgrades for `/live`. Keep the app listener behind the TLS reverse proxy and restrict administrative routes at the proxy or access gateway. Keep the Compose loopback binding and use a MongoDB URI reachable from the application container.
 
-Set secrets through your deployment secret manager or a protected environment file.
+Set secrets through your deployment secret manager or a protected environment file. For direct Node.js deployments, production defaults to `HOST=0.0.0.0` while local development defaults to loopback. Run `npm run diagnose` for read-only runtime, configuration, MongoDB topology, and standalone-lock checks; its output never includes the MongoDB URI or secret values.
 
 | Variable | Purpose |
 | --- | --- |
