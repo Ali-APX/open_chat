@@ -54,6 +54,9 @@ jobs:
       - name: Type-check the standalone seed script
         run: npm run typecheck:seed
 
+      - name: Verify the Engine.IO upgrade security backport
+        run: npm run verify:engine-io-patch
+
       - name: Check custom server syntax
         run: node --check server.mjs
 
