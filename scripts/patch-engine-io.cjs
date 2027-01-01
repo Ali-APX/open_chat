@@ -46,7 +46,7 @@ if (!hasEarlySocketErrorHandler) {
     );
   }
 
-  // Backport of socketio/socket.io commit 1b36316641054dca64be2d0426e993688572f1c0.
+  // Backport of socketio/socket.io commit 1b36316641054dca64be2d0426e993688572e6fc.
   // It attaches an error listener before asynchronous upgrade verification starts.
   const insertion = [
     '',
