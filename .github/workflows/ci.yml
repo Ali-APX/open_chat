@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: felfelchat-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Production build and TypeScript checks
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: production
+      APP_ORIGIN: http://localhost:3000
+      JWT_SECRET: ci-only-jwt-secret-not-for-production-0123456789
+      BACKUP_SIGNING_KEY: ci-only-backup-key-not-for-production-0123456789
+      SUPERADMIN_INITIAL_PASSWORD: ci-only-initial-password-not-for-production
+      DATABASE_URL: mongodb://127.0.0.1:27017/felfelchat?replicaSet=rs0&directConnection=true
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Build production application
+        run: npm run build
+
+      - name: Type-check the standalone seed script
+        run: npm run typecheck:seed
+
+      - name: Check custom server syntax
+        run: node --check server.mjs
+
+  dependency-audit:
+    name: npm dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Generate full npm audit report
+        shell: bash
+        run: |
+          npm audit --json > npm-audit.json || true
+          node <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync('npm-audit.json', 'utf8'));
+          const counts = report.metadata?.vulnerabilities ?? {};
+          const packages = Object.entries(report.vulnerabilities ?? {}).map(([name, item]) => ({
+            name,
+            severity: item.severity,
+            direct: item.isDirect,
+            range: item.range,
+            fixAvailable: item.fixAvailable,
+          }));
+          console.log('npm audit severity totals:', JSON.stringify(counts));
+          console.log('npm audit affected packages:', JSON.stringify(packages, null, 2));
+          NODE
+
+      - name: Upload machine-readable audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          path: npm-audit.json
+          if-no-files-found: warn
+          retention-days: 7
