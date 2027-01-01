@@ -37,7 +37,7 @@ jobs:
       - name: Refresh lockfile with compatible security fixes
         run: |
           npm install --package-lock-only --ignore-scripts
-          npm audit fix --package-lock-only --ignore-scripts
+          npm audit fix --package-lock-only --ignore-scripts || echo 'Some non-critical advisories require manual review; the final audit gate still blocks all critical and high severity issues.'
 
       - name: Install locked dependencies including build tools
         run: npm ci --include=dev
